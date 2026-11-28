@@ -76,6 +76,7 @@ window.supabase={createClient:()=>({
   functions:{async invoke(){return{data:{},error:null};}},
   from:t=>q('public',t), rpc:async()=>({data:null,error:null}),
   schema:s=>({from:t=>q(s,t),async rpc(name,a){S.calls.push('rpc '+name);
+    if(name==='apply_change_open')name='apply_change';   // v78: the same, with sealed values opened (none here)
     try{const d=RPC[name](a);save();return{data:JSON.parse(JSON.stringify(d===undefined?null:d)),error:null};}
     catch(e){return{data:null,error:{message:e.message}};}}}),
 })};`;

@@ -175,7 +175,10 @@ console.log('\n— revenue is the money received —');
   const row=id=>csv.split('\n').find(l=>l.startsWith(`"${{a:D(0),b:D(1),c:D(3)}[id]}"`));
   ok('  2.47, -5 and 0 in it', /,4632\.47,4630,2\.47,0,/.test(row('a'))&&/,4995,5000,-5,0,/.test(row('b'))&&/,3000,0,0,3000,/.test(row('c')), [row('a'),row('b'),row('c')]);
   await page.evaluate(()=>{state.tab='dashboard';render();});
-  ok('Home shows ₹12,630', /₹12,630/.test(await page.locator('body').innerText()));
+  // booking c checks in 3 days from now: in a month's last days that is next
+  // month, and Home's figure is this month's (so it leaves c's ₹3,000 out)
+  const homeWant=D(3).slice(5,7)!==D(0).slice(5,7)?'₹9,630':'₹12,630';
+  ok(`Home shows ${homeWant}`, (await page.locator('body').innerText()).includes(homeWant));
   await ctx.close(); }
 
 console.log('\n— sync —');

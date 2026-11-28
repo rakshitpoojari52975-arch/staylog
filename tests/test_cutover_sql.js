@@ -72,7 +72,7 @@ ok('the old tables seeded (a stamped mark whose line is on the phone, one delete
 for (const f of ['stay/01-schema.sql', 'stay/02-functions.sql', 'stay/03-access.sql', 'stay/04-phase2.sql', 'stay/05-migrate.sql', 'stay/05-migrate.sql', 'stay/07-staff.sql', 'stay/08-team.sql', 'stay/09-calendar.sql', 'stay/10-onboarding.sql', 'stay/11-legal.sql', 'stay/12-plans.sql', 'stay/13-billing.sql', 'stay/14-paid-on.sql', 'stay/15-privacy.sql']) {
   r = psql(DB, ['-c', 'set client_min_messages=warning', '-f', F(f)]); ok(f + ' loads', !r.err, r.err);
 }
-const check = psql(DB, ['-F', '|', '-f', F('stay/check.sql')]).out.trim().split('\n').filter(Boolean);
+const check = psql(DB, ['-F', '|', '-f', F('stay/check.sql')]).out.trim().split('\n').filter(Boolean).filter(l => !/16-encryption/.test(l));   // 16 needs Supabase Vault: tests/test_encryption_sql.js
 ok('check.sql: every row ok', check.every(l => /\|ok/.test(l)), check.filter(l => !/\|ok/.test(l)));
 const oldBefore = () => v(`select md5(string_agg(t,'|' order by t)) from (
   select row_to_json(x)::text t from public.attendance x union all select row_to_json(x)::text from public.staff x
@@ -154,7 +154,7 @@ ok('the old attendance table did not change', v(`select deleted_at is null from 
   && v(`select count(*) from public.attendance`) === '3');
 ok('twice: already', J(asv(OWNER, `select stay.cutover('${ACC}')`)).status === 'already');
 ok('no more moving rows in once switched', /Already switched/.test(asv(OWNER, `select stay.migrate_rows('${ACC}','properties','[]')`)));
-const check2 = psql(DB, ['-F', '|', '-f', F('stay/check.sql')]).out.trim().split('\n').filter(Boolean);
+const check2 = psql(DB, ['-F', '|', '-f', F('stay/check.sql')]).out.trim().split('\n').filter(Boolean).filter(l => !/16-encryption/.test(l));
 ok('check.sql still all ok after the switch', check2.every(l => /\|ok/.test(l)), check2.filter(l => !/\|ok/.test(l)));
 
 console.log('\n— a mark after the switch, then the rollback —');

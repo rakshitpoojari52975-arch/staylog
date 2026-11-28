@@ -792,10 +792,16 @@
     const c = await client();
     const cols = 'id,property_id,platform,url,last_fetched_at,last_ok_at,last_error,last_count';
     const acct = stayAcct();
-    const { data, error } = acct ? await c.schema('stay').from('ical_feeds').select(cols + ',connected').eq('account_id', acct)
+    const { data, error } = acct ? await c.schema('stay').from('ical_feeds').select('*').eq('account_id', acct)
       : await selectFeeds(c, session.user.id, cols);
     if (error) throw error;
-    return data || [];
+    // v78: a link held encrypted (url_enc) is opened for its owner
+    if (acct && (data || []).some(f => f.url_enc != null)) {
+      const { data: open, error: e2 } = await c.schema('stay').rpc('open_rows', { p_table: 'ical_feeds', p_rows: data });
+      if (e2) throw e2;
+      return (open || []).map(f => { const { url_enc, ...rest } = f; return rest; });
+    }
+    return (data || []).map(f => { const { url_enc, ...rest } = f; return rest; });
   }
   // "<platform> is connected to <other>'s calendar", per feed. The owner may
   // update this (and the link) but never the function's fetch record.

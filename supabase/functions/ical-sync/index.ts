@@ -585,8 +585,13 @@ async function runStay(who: { all: true } | { owner: string }, d: ReturnType<typ
   }
   if (!accounts.length) return { ok: true, at: now, feeds: [], accounts: [], throttled, ...(skipped.length ? { skipped } : {}) };
   const inList = `in.(${accounts.join(',')})`;
-  const all: Feed[] = (await d.get(`ical_feeds?account_id=${inList}&select=id,account_id,property_id,platform,url,last_ok_at,last_fetched_at`) || [])
-    .map((f: Record<string, string>) => ({ ...f, owner_id: f.account_id }) as unknown as Feed);
+  // v78 (16-encryption.sql): a link may be held encrypted (url_enc); the
+  // server's key opens it through stay.open_rows. select=* works before 16 too.
+  let feedRows: Record<string, any>[] = await d.get(`ical_feeds?account_id=${inList}&select=*`) || [];
+  if (feedRows.some(f => f.url_enc != null)) feedRows = await d.rpc('open_rows', { p_table: 'ical_feeds', p_rows: feedRows }) || [];
+  const all: Feed[] = feedRows.filter(f => f.url)
+    .map(f => ({ id: f.id, account_id: f.account_id, property_id: f.property_id, platform: f.platform, url: f.url,
+      last_ok_at: f.last_ok_at, last_fetched_at: f.last_fetched_at, owner_id: f.account_id }) as unknown as Feed);
   // Oldest read first; at most MAX_FEEDS_PER_ACCOUNT of one account in a run.
   all.sort((a, b) => String(a.last_fetched_at || '').localeCompare(String(b.last_fetched_at || '')) || a.id.localeCompare(b.id));
   if (env.FINGERPRINT_PEPPER) {
