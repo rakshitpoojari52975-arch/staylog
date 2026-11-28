@@ -94,7 +94,7 @@
 
 <h2>8. How we protect it</h2>
 <ul>
-  <li>Encryption in transit (HTTPS) and at rest; sensitive fields (passport numbers, bank details, Wi-Fi passwords, arrival instructions, calendar links) additionally encrypted in the database. <span class="note">[Draft note: from release v78.]</span></li>
+  <li>Encryption in transit (HTTPS) and at rest; sensitive fields (passport numbers, bank details, Wi-Fi passwords, arrival instructions, calendar links) additionally encrypted in the database, with a key held in the hosting provider's key vault, so a copy of the database or a backup file does not show them. <span class="note">[Draft note: available from release v78; switched on once every phone in use has updated.]</span></li>
   <li>An <strong>activity log</strong> records sign-ins, changes to the team and staff logins, account settings, exports, backup restores and every Support access read — never guest details. Owners see their account's log in Account settings. It is kept for one year.</li>
   <li>Access only by membership of an account, with owner-set permissions for managers, enforced by the database itself.</li>
   <li>We do not read an owner's guest or staff data. If an owner asks for help, they can grant <strong>Support access</strong> for 7 days from Account settings and revoke it at any time; every read under it is logged. <span class="note">[Draft note: the person who runs StayLog has technical administrator access to the hosting project, as with any hosted service; this promise is a policy commitment backed by logging. Lawyer to review wording.]</span></li>

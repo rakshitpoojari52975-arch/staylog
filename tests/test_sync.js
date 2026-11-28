@@ -122,7 +122,8 @@ function client(S, who) {
       if (S.down) return { data: null, error: { message: 'Failed to fetch' } };
       try {
         if (name === 'my_access') return { data: S.access || null, error: null };
-        if (name === 'apply_change') return { data: S.apply(args.p_table, args.p_row, args.p_base_version), error: null };
+        // v78: apply_change_open is apply_change with sealed values opened; nothing is sealed here
+        if (name === 'apply_change' || name === 'apply_change_open') return { data: S.apply(args.p_table, args.p_row, args.p_base_version), error: null };
         if (name === 'issue_receipt') {
           const b = S.t.bookings.get(args.p_booking);
           if (!b) return { data: null, error: { message: 'No such booking' } };

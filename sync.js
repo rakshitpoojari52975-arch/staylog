@@ -255,6 +255,23 @@
   // ── The server, through the session cloud.js already holds ────────────────
   const C = () => window.StayLogCloud;
   async function stay() { const c = await C().client(); return c.schema('stay'); }
+  // v78 (16-encryption.sql): these columns are kept encrypted on the server
+  // (<column>_enc). Rows are opened by stay.open_rows (for this login) before
+  // the phone uses them; a cleared value goes up as "" (the server reads null
+  // as "not sent").
+  const SEALED = { properties: ['wifi_password', 'bank_details', 'arrival_instructions'], bookings: ['id_proof_number'] };
+  async function openRows(table, rows) {
+    const cols = SEALED[table];
+    if (!cols || !rows.length || !rows.some(r => cols.some(c => r[c + '_enc'] != null))) return rows;
+    const db = await stay(), out = [];
+    for (let i = 0; i < rows.length; i += 500) {
+      const { data, error } = await db.rpc('open_rows', { p_table: table, p_rows: rows.slice(i, i + 500) });
+      if (error) throw error;
+      out.push(...(data || []));
+    }
+    return out;
+  }
+  let applyOpen = true;          // stay.apply_change_open, until the server says it has none (before 16)
   const srv = {
     async pull(table, account, since) {
       const db = await stay(), rows = [];
@@ -263,12 +280,23 @@
         if (since) q = q.gt('updated_at', since);
         const { data, error } = await q.order('updated_at', { ascending: true }).order('id', { ascending: true }).range(from, from + 999);
         if (error) throw error;
-        rows.push(...(data || []));
+        rows.push(...(await openRows(table, data || [])));
         if (!data || data.length < 1000) return rows;
       }
     },
     async apply(table, row, base) {
       const db = await stay();
+      if (applyOpen) {
+        // a cleared encrypted field is sent as "" (to the server's trigger, null in
+        // an update means "not sent"); a new row's empty fields can stay null
+        const sent = { ...row };
+        if (base != null) for (const c of SEALED[table] || []) if (c in sent && sent[c] == null) sent[c] = '';
+        const { data, error } = await db.rpc('apply_change_open', { p_table: table, p_row: sent, p_base_version: base });
+        if (!error && data) return data;
+        // no such function (before 16-encryption.sql): plain apply_change from now on
+        if (error && !/apply_change_open|PGRST202|42883|Could not find the function/i.test((error.code || '') + ' ' + (error.message || ''))) throw error;
+        applyOpen = false;
+      }
       const { data, error } = await db.rpc('apply_change', { p_table: table, p_row: row, p_base_version: base });
       if (error) throw error;
       return data;
@@ -288,7 +316,7 @@
       const db = await stay();
       const { data, error } = await db.from('bookings').select('*').eq('account_id', account).eq('id', id);
       if (error) throw error;
-      return (data || [])[0] || null;
+      return (await openRows('bookings', data || []))[0] || null;
     },
     async events(account) {
       const db = await stay();
@@ -588,7 +616,11 @@
         if (app) S.data = clone(app);
         before = flatten(S.data, m.account);
         baseBefore = clone(S.base);
+        // v78: once per account, everything is read again from the start, so a
+        // field an older app pulled while it was being encrypted comes back.
+        if (S.repulled !== 78) S.cursor = {};
         await pull(m.account, touched);
+        S.repulled = 78;
         await heldMarks(m.account);
         await myAccess(m.account);
         await drainIcal(m.account);

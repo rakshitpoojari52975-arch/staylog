@@ -472,6 +472,58 @@ Rakshit's spec (21 Nov 2026, "Add a 7-day free trial and paid subscriptions
   notify owners and the Board within 72 hours with an email template, recover)
   and `docs/region.md` (how to read the region; a move plan to Mumbai, not run).
 
+### Stage 4b — v78 (encrypted columns)
+- **`supabase/stay/16-encryption.sql`** (after 15). **Running it encrypts
+  nothing**; `select stay.start_encryption('start')` does. Needs Supabase
+  Vault (`supabase_vault`); refuses with an instruction without it.
+  - Encrypted: `properties.wifi_password / bank_details /
+    arrival_instructions`, `bookings.id_proof_number`, `ical_feeds.url`, each
+    into `<column>_enc bytea` (`extensions.pgp_sym_encrypt`). The key:
+    `stay_data_key` in Vault, 32 random bytes made by the script (never typed,
+    shown or committed); `stay.data_key()` reads it (nobody but its owner).
+  - Trigger **`c_seal`** (before insert/update; after `a_guard_write` and
+    `b_mask_ids`, so Aadhaar is shortened first): once started, a value
+    written goes into `_enc` and the readable column stays null; a column not
+    written keeps its `_enc`; **`""` clears** (null means "not sent" in an
+    update) — before starting, `""` is stored as null too. A calendar link's
+    https check runs here (it can't on ciphertext); `ical_feeds.url` lost NOT
+    NULL for a `url or url_enc` check.
+  - **`stay.open_rows(table, rows)`** (definer): opens each `_enc` for a
+    member of the row's account — a calendar link only for its owner — or the
+    server's key / SQL editor (judged by `current_setting('role')`: inside a
+    definer function `current_user` is its owner); strips `_enc` always.
+    Ciphertext alone gets a stranger, another account or a staff login
+    nothing. **`stay.apply_change_open`** = apply_change with `row` / `server`
+    opened. `support_read` also hides the `_enc` columns.
+  - **`stay.encryption_readiness()`** (key, started, phones used in 14 days
+    on an app older than v77 — they don't know to stop — and full Aadhaar
+    numbers left); **`start_encryption('start' | 'start anyway')`** refuses
+    while full Aadhaar numbers remain (once encrypted they can't be counted:
+    run `mask_aadhaar` first) and, without "anyway", while such a phone
+    exists (named); then sealing on, `min_version` 78, every stored value
+    written again so the trigger encrypts it (guard off; versions bump),
+    audited. **`stop_encryption('decrypt everything')`**: all readable again,
+    trigger off (min_version stays).
+- **Readers:** `sync.js` — `SEALED`, `openRows` after every pull and
+  `srv.booking`, `srv.apply` through `apply_change_open` (falls back to
+  `apply_change` once the server says it has none, i.e. before 16), a
+  cleared sealed field sent as `""`; **one full re-read per account**
+  (`S.repulled = 78`; `S.cursor` reset before it), so a phone that pulled
+  blanks while it was old gets the values back (merge diffs against base:
+  server changed, phone didn't → theirs). `cloud.js` `listFeeds` reads `*`
+  and opens `url_enc` (never returns it). `ical-sync` reads feeds with
+  `select=*` and opens them with the server's key (`d.rpc('open_rows')`);
+  it never writes `url`.
+- Tests: `test_encryption_sql.js` (a table stands in for Vault),
+  `test_encryption_app.js`, `test_ical_server.js` (an encrypted link). The
+  SQL suites that load every script do not load 16 (no Vault there) and
+  leave its `check.sql` row out.
+- An old phone (before v77) still syncing when it starts sees these fields
+  blank on its own copy until it updates (the server's values are never
+  touched by it: it sends only fields edited on it). Its re-read then fills
+  them in. Lost key = these fields unreadable on the server; the phones and
+  the encrypted backups still hold them.
+
 ### Stage 4a — v77 (Aadhaar last 4, the audit log, support access)
 - **Split from the plan:** encryption is v78, on its own. Building it showed
   that `sync.js` never read `min_version` (only `cloud.js` did), so an older
@@ -1527,6 +1579,8 @@ also fetch from Supabase with `cache: 'no-store'` as a second layer.
     node tests/test_checkboxes.js        # v66: every checkbox keeps its tick — appearance, a tap ticks it, and it looks different ticked (pixels), light and dark
     node tests/test_move_app.js          # phase 3 in the app: Move to the new system — copy, compare (match / mismatch), switch, another phone joins, rollback
     node tests/test_notify_stay.js       # notify in the new model: by account, every owner, own devices/prefs/inbox, amounts + pays_directly_sources, marks, test push
+    node tests/test_encryption_app.js    # v78: pulled rows opened (no ciphertext on the phone, nothing sent back), changes through apply_change_open, "" clears, fallback before 16, one full re-read, calendar links opened
+    STAYLOG_PG="…" node tests/test_encryption_sql.js # 16-encryption.sql: key made once, nothing until started, start refusals (word, Aadhaar left, old phones named; anyway), all stored values encrypted, who can open (owner/manager/feeds owner-only/server; not stranger/other account/staff), writes, "" clears, Aadhaar shortened then encrypted, support never sees them, stop and start again
     node tests/test_privacy_app.js       # v77: Aadhaar last 4 in the form (old/pasted/partial/other type/passport), notes guard, Support access + activity in Account settings, export logged, admin support read, a retired app neither pulls nor sends
     STAYLOG_PG="…" node tests/test_privacy_sql.js    # 15-privacy.sql: no data changed by itself, Aadhaar shortened for every role, count then confirmed mask, audit log (team, invites without codes, settings field names, app events numbers only, append-only, yearly purge, sign-ins once), support access (grant, allowed tables, secrets hidden, every read logged, revoke, expiry)
     node tests/test_paid_on.js           # v76: paid-on in the Expenses list, form (re-dates the loan repayment, Unpaid clears, old lines stay undated, no future day), Pay sheet day, Reports "Wages paid this month", CSV Paid On

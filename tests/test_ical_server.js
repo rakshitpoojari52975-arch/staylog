@@ -80,6 +80,10 @@ function world(o = {}) {
         if (!W.readOnly) return res(404, { message: 'function not found' });
         return res(200, JSON.parse(init.body).p_accounts.map(a => ({ account_id: a, can_write: !W.readOnly.has(a) })));
       }
+      if (t === 'rpc/open_rows') {                   // 16-encryption.sql, for the server's key: the link opened
+        const a = JSON.parse(init.body); W.opened = (W.opened || 0) + 1;
+        return res(200, a.p_rows.map(r => { const o = { ...r }; if (o.url_enc) o.url = String(o.url_enc).replace(/^ENC:/, ''); delete o.url_enc; return o; }));
+      }
       if (t === 'rpc/trial_fingerprint') { (W.fp = W.fp || []).push(JSON.parse(init.body)); return res(200, { repeat: false }); }
       const S = h['Accept-Profile'] === 'stay' ? W.stay : W.pub, q = [...u.searchParams];
       if (S === W.pub) (W.touchedPublic = W.touchedPublic || []).push(m + ' ' + t);
@@ -342,6 +346,18 @@ const post = h => new Request('https://proj.supabase.co/functions/v1/ical-sync',
       !W.fetchedUrls.includes(Bx) && W.fetchedUrls.includes(A) && W.stay.bookings.every(b => b.account_id === ACC) && W.stay.bookings.length === 1, W.fetchedUrls);
     ok('…and the reason is logged and in the answer', r.skipped && r.skipped[0].account === ACC2 && r.skipped[0].reason === 'read_only'
       && logs.some(l => /skipped — read-only/.test(l)), { skipped: r.skipped, logs }); }
+
+  console.log('\n— an encrypted calendar link (v78) —');
+  { const W = world();
+    const A = W.feed(ACC, 'fa', 'p1', 'Airbnb'); W.feeds[A] = ICS([['enc@airbnb', '2026-12-01', '2026-12-03', RES]]);
+    const f = W.stay.ical_feeds.find(x => x.id === 'fa'); f.url_enc = 'ENC:' + A; f.url = null;
+    await run(W);
+    ok('a link held encrypted is opened by the server\'s key and read', W.opened === 1 && W.fetchedUrls.includes(A)
+      && W.stay.bookings.some(b => b.account_id === ACC), W.fetchedUrls);
+    ok('…and never written back readable', W.stay.ical_feeds.find(x => x.id === 'fa').url === null); }
+  { const W = world(); const A = W.feed(ACC, 'fa', 'p1', 'Airbnb'); W.feeds[A] = ICS([]);
+    await run(W);
+    ok('links not encrypted: nothing to open', !W.opened && W.fetchedUrls.includes(A)); }
 
   console.log('\n— one free trial per business (v75): the Airbnb listing —');
   { const W = world();
