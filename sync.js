@@ -259,7 +259,8 @@
   // (<column>_enc). Rows are opened by stay.open_rows (for this login) before
   // the phone uses them; a cleared value goes up as "" (the server reads null
   // as "not sent").
-  const SEALED = { properties: ['wifi_password', 'bank_details', 'arrival_instructions'], bookings: ['id_proof_number'] };
+  const SEALED = { properties: ['wifi_password', 'bank_details', 'arrival_instructions', 'upi_id', 'upi_payee', 'upi_qr'],   // UPI: v79, 17-upi.sql
+    bookings: ['id_proof_number'] };
   async function openRows(table, rows) {
     const cols = SEALED[table];
     if (!cols || !rows.length || !rows.some(r => cols.some(c => r[c + '_enc'] != null))) return rows;
