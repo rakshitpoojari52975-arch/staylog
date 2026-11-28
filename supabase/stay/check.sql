@@ -124,6 +124,12 @@ checks as (
                    and exists (select 1 from pg_trigger where tgname = 'c_seal' and tgrelid = to_regclass('stay.properties'))
               then 'ok' else 'not yet — run 16-encryption.sql' end
   union all
+  -- 18. v79: the UPI details encrypted too
+  select 'UPI details encrypted too (17-upi.sql)',
+         case when to_regclass('stay.properties') is not null
+                   and exists (select 1 from information_schema.columns where table_schema = 'stay' and table_name = 'properties' and column_name = 'upi_qr_enc')
+              then 'ok' else 'not yet — run 17-upi.sql' end
+  union all
   -- 7. the old app's tables are still there and untouched by this phase
   select 'old table public.' || t, case when to_regclass('public.' || t) is not null then 'ok (unchanged)' else 'not found' end
   from unnest(array['properties','bookings','expenses','staff','loans','loan_repayments','attendance']) t

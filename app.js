@@ -6,7 +6,7 @@
 // ─── Build ────────────────────────────────────────────────────────────────────
 // Bump BOTH of these together. This date sat at 28 Sept through a dozen
 // releases and was read, reasonably, as proof the upload had not landed.
-const APP_VERSION='v78', APP_BUILT='28 Nov 2026';
+const APP_VERSION='v79', APP_BUILT='28 Nov 2026';
 // The CACHE_NAME of the sw.js released with this app.js. Every release bumps
 // APP_VERSION and CACHE_NAME together, so one is derived from the other rather
 // than being a fourth thing to forget; the tests fail if they ever disagree.
@@ -2479,7 +2479,8 @@ function renderNav(){
   tabs.forEach(([t,icon,label])=>{
     const active=state.tab===t||(t==='bookings'&&state.tab==='calendar');
     pill.appendChild(btn({className:'tab','data-tab':t,'aria-label':label,...(active?{'aria-current':'page'}:{}),
-      onClick:()=>setState({tab:t})},ico(icon),span({},label)));
+      // Bookings opens the view last chosen on this device (List or Calendar)
+      onClick:()=>setState({tab:t==='bookings'&&bookingsView()==='calendar'?'calendar':t})},ico(icon),span({},label)));
   });
   nav.appendChild(pill);
   const unread=inboxUnread();
@@ -2506,62 +2507,173 @@ function filterByMonth(items,dateKey,mf){
 }
 
 // ─── Calendar view ────────────────────────────────────────────────────────────
+// ─── Bookings: the calendar view (v79) ──────────────────────────────────────
+// List | Calendar is one switch at the top of the Bookings tab, remembered on
+// this device (localStorage staylog_bookings_view); the bottom tab is
+// "Bookings" either way and opens the view last chosen.
+const VIEW_KEY='staylog_bookings_view';
+function bookingsView(){try{return localStorage.getItem(VIEW_KEY)==='calendar'?'calendar':'list';}catch{return 'list';}}
+function setBookingsView(v){try{localStorage.setItem(VIEW_KEY,v);}catch{}setState({tab:v==='calendar'?'calendar':'bookings',stayHint:null});}
+function viewSwitch(){
+  const cur=state.tab==='calendar'?'calendar':'list';
+  const seg=div({'data-view-switch':'1',role:'tablist','aria-label':'Show bookings as',style:{display:'grid',gridTemplateColumns:'1fr 1fr',
+    background:'var(--surface-2)',border:'1px solid var(--border)',borderRadius:999,padding:3,gap:3,marginBottom:12}});
+  [['list','List','list'],['calendar','Calendar','calendar-month']].forEach(([v,l,icon])=>{const on=cur===v;
+    seg.appendChild(btn({role:'tab','aria-selected':on?'true':'false','data-view':v,style:{minHeight:38,borderRadius:999,border:'none',
+      display:'flex',alignItems:'center',justifyContent:'center',gap:6,fontSize:13.5,fontWeight:on?700:600,
+      background:on?'var(--white)':'transparent',color:on?'var(--text)':'var(--muted)',boxShadow:on?'var(--shadow, 0 1px 2px rgba(0,0,0,.08))':'none'},
+      onClick:()=>{if(!on)setBookingsView(v);}},ico(icon,{style:{fontSize:15}}),l));});
+  return seg;
+}
+function bookingsHead(){
+  return div({style:{display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:11}},
+    h('div',{className:'display',style:{fontSize:21}},'Bookings'),
+    can('edit_bookings')?btn({className:'btn-primary btn-sm',onClick:()=>setState({modal:'addBooking',editItem:null})},
+      ico('plus',{style:{marginRight:4}}),'Add'):null);
+}
+
+// Dates as day numbers (no time zone in the arithmetic).
+const isoDays=iso=>{const [y,m,d]=String(iso).split('-').map(Number);return Math.round(Date.UTC(y,m-1,d)/864e5);};
+const isoAdd=(iso,n)=>{const d=new Date(iso+'T00:00:00');d.setDate(d.getDate()+n);return isoOf(d);};
+// The weeks (Sunday first) that cover a month, each seven ISO dates.
+function calWeeks(year,month){
+  const first=new Date(year,month,1), lastIso=isoOf(new Date(year,month+1,0));
+  const weeks=[];let w=isoAdd(isoOf(first),-first.getDay());
+  while(isoDays(w)<=isoDays(lastIso)){weeks.push(Array.from({length:7},(_,i)=>isoAdd(w,i)));w=isoAdd(w,7);}
+  return weeks;
+}
+// A stay's piece of one week, in days from that week's Sunday: from the middle
+// of its check-in day to the middle of its check-out day, so a check-out and a
+// same-day check-in sit side by side. Cut at the week's edges (open ends).
+function staySegment(b,weekStart){
+  const ws=isoDays(weekStart), a=isoDays(b.checkIn)+0.5-ws, z=isoDays(b.checkOut)+0.5-ws;
+  if(!(z>a)||z<=0||a>=7)return null;
+  return {from:Math.max(a,0),to:Math.min(z,7),openStart:a<0,openEnd:z>7};
+}
+const SRC_VAR={Direct:'var(--src-direct)',Airbnb:'var(--src-airbnb)','Booking.com':'var(--src-booking)'};
+const srcColor=b=>SRC_VAR[(b.source||'Direct')]||'var(--src-other)';
+const firstName=n=>String(n||'Guest').trim().split(/\s+/)[0]||'Guest';
+const nightsOf=b=>Math.max(0,isoDays(b.checkOut)-isoDays(b.checkIn));
+// Who arrives, leaves and stays on a day (cancelled left out).
+function dayGuests(stays,iso){
+  return {ins:stays.filter(b=>b.checkIn===iso),outs:stays.filter(b=>b.checkOut===iso),
+    staying:stays.filter(b=>b.checkIn<iso&&b.checkOut>iso)};
+}
+function moveCalMonth(n){
+  let{year:y,month:m}=state.calMonth;m+=n;while(m<0){m+=12;y--;}while(m>11){m-=12;y++;}
+  setState({calMonth:{year:y,month:m},calDay:null});
+}
+let calSwipe=null, calSwipedAt=0;
 function renderCalendar(){
   const{data,filterProp,calMonth}=state;
   const{year,month}=calMonth;
-  const allBookings=filterProp==='all'?data.bookings:data.bookings.filter(b=>b.propertyId===filterProp);
-  const active=allBookings.filter(b=>b.status!=='cancelled');
-  const firstDay=new Date(year,month,1).getDay();
-  const daysInMonth=new Date(year,month+1,0).getDate();
-  const dayMap={};
-  for(let d=1;d<=daysInMonth;d++){
-    const ds=`${year}-${String(month+1).padStart(2,'0')}-${String(d).padStart(2,'0')}`;
-    dayMap[ds]=active.filter(b=>b.checkIn<=ds&&b.checkOut>ds);
-  }
-  const STATUS_COL={confirmed:'var(--accent-mid)',checkedin:'var(--info)',checkedout:'var(--light)'};
-  const wrap=div({style:{padding:'14px 12px 0'}});
-  wrap.appendChild(div({style:{display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:14}},
-    h('div',{style:{fontFamily:'var(--display)',fontSize:20}},'Calendar'),
-    div({style:{display:'flex',alignItems:'center',gap:8}},
-      btn({style:{background:'none',border:'none',fontSize:22,cursor:'pointer',color:'var(--muted)',padding:'4px 8px'},onClick:()=>{let{year:y,month:m}=calMonth;m--;if(m<0){m=11;y--;}setState({calMonth:{year:y,month:m}});}},'‹'),
-      span({style:{fontWeight:600,fontSize:15}},`${MONTH_NAMES[month]} ${year}`),
-      btn({style:{background:'none',border:'none',fontSize:22,cursor:'pointer',color:'var(--muted)',padding:'4px 8px'},onClick:()=>{let{year:y,month:m}=calMonth;m++;if(m>11){m=0;y++;}setState({calMonth:{year:y,month:m}});}},'›')
-    )
-  ));
-  const calWrap=div({style:{background:'var(--white)',borderRadius:'var(--radius)',border:'1px solid var(--border)',overflow:'hidden',marginBottom:16}});
-  const dayHeader=div({style:{display:'grid',gridTemplateColumns:'repeat(7,1fr)',borderBottom:'1px solid var(--border)'}});
-  DAY_SHORT.forEach(d=>dayHeader.appendChild(div({style:{textAlign:'center',padding:'8px 0',fontSize:11,fontWeight:600,color:'var(--muted)',letterSpacing:'0.04em'}},d)));
-  calWrap.appendChild(dayHeader);
-  const grid=div({style:{display:'grid',gridTemplateColumns:'repeat(7,1fr)'}});
-  for(let i=0;i<firstDay;i++)grid.appendChild(div({style:{borderRight:'1px solid var(--border-soft)',borderBottom:'1px solid var(--border-soft)',minHeight:52}}));
-  for(let d=1;d<=daysInMonth;d++){
-    const ds=`${year}-${String(month+1).padStart(2,'0')}-${String(d).padStart(2,'0')}`;
-    const bods=dayMap[ds]||[];
-    const isToday=ds===today();
-    const isLastCol=((firstDay+d-1)%7)===6;
-    const cell=div({style:{borderRight:isLastCol?'none':'1px solid var(--border-soft)',borderBottom:'1px solid var(--border-soft)',minHeight:52,padding:'4px',cursor:bods.length>0?'pointer':'default',background:isToday?'var(--accent-light)':'var(--white)',transition:'background .12s'},
-      onClick:()=>{if(bods.length>0)setState({modal:'calDay',editItem:{date:ds,bookings:bods}});}
+  const t=today(), now=new Date();
+  const isThisMonth=now.getFullYear()===year&&now.getMonth()===month;
+  // one row per property (all properties: in their fixed order; managers only
+  // see their own, as the data they are given holds only those)
+  const props=filterProp==='all'?data.properties:data.properties.filter(p=>p.id===filterProp);
+  const laneOf=Object.fromEntries(props.map((p,i)=>[p.id,i]));
+  const stays=data.bookings.filter(b=>b.status!=='cancelled'&&b.checkIn&&b.checkOut&&b.checkOut>b.checkIn&&b.propertyId in laneOf);
+  const lanes=Math.max(1,props.length), laneH=lanes>1?17:21, laneGap=2;
+  const clashes=state._clashes||{};
+  const wrap=div({'data-calendar':'1',style:{padding:'12px 16px 24px'}});
+  wrap.appendChild(bookingsHead());
+  wrap.appendChild(viewSwitch());
+
+  // month: ‹ November 2026 ›, and Today when on another month
+  const navBtn=(label,n,attr)=>btn({'aria-label':label,[attr]:'1',style:{width:44,height:44,flex:'0 0 44px',borderRadius:12,
+    border:'1px solid var(--border)',background:'var(--white)',color:'var(--text)',fontSize:22,lineHeight:1,display:'flex',alignItems:'center',justifyContent:'center'},
+    onClick:()=>moveCalMonth(n)},n<0?'‹':'›');
+  wrap.appendChild(div({style:{display:'flex',alignItems:'center',gap:8,marginBottom:10}},
+    navBtn('Previous month',-1,'data-cal-prev'),
+    div({'data-cal-month':'1',style:{flex:1,minWidth:0,textAlign:'center',fontWeight:700,fontSize:16}},`${MONTH_NAMES[month]} ${year}`),
+    navBtn('Next month',1,'data-cal-next'),
+    isThisMonth?null:btn({className:'btn-ghost btn-sm','data-cal-today':'1',style:{minHeight:44,flex:'0 0 auto'},
+      onClick:()=>setState({calMonth:{year:now.getFullYear(),month:now.getMonth()},calDay:t})},'Today')));
+
+  // the key, and the rows' names
+  const sw=(c,l)=>span({style:{display:'inline-flex',alignItems:'center',gap:4}},span({style:{width:10,height:10,borderRadius:3,background:c,display:'inline-block'}}),l);
+  wrap.appendChild(div({'data-cal-key':'1',style:{display:'flex',flexWrap:'wrap',gap:'4px 12px',fontSize:11.5,color:'var(--text-mid)',marginBottom:6}},
+    sw('var(--src-direct)','Direct'),sw('var(--src-airbnb)','Airbnb'),sw('var(--src-booking)','Booking.com'),sw('var(--src-other)','Other')));
+  if(props.length>1)wrap.appendChild(div({'data-cal-rows':'1',style:{fontSize:11.5,color:'var(--muted)',marginBottom:8,lineHeight:1.45}},
+    'Rows, top to bottom: ',...props.map((p,i)=>span({'data-cal-row-name':p.id,style:{color:'var(--text-mid)',fontWeight:600}},(i?' · ':'')+`${i+1} ${p.name}`))));
+
+  // the grid: seven equal columns that always fit
+  const card=div({'data-cal-grid':'1',style:{background:'var(--white)',border:'1px solid var(--border)',borderRadius:'var(--radius)',
+    overflow:'hidden',touchAction:'pan-y',userSelect:'none',WebkitUserSelect:'none'}});
+  const cols={display:'grid',gridTemplateColumns:'repeat(7, minmax(0, 1fr))'};
+  card.appendChild(div({style:{...cols,borderBottom:'1px solid var(--border)'}},
+    ...DAY_SHORT.map(d=>div({style:{textAlign:'center',padding:'7px 0',fontSize:11,fontWeight:700,color:'var(--muted)',letterSpacing:'.03em'}},d))));
+  const sel=state.calDay||(isThisMonth?t:null);
+  calWeeks(year,month).forEach((week,wi)=>{
+    const top=24, height=top+lanes*(laneH+laneGap)+4;
+    const row=div({'data-cal-week':week[0],style:{position:'relative',height,borderBottom:'1px solid var(--border-soft)'}});
+    const cells=div({style:{...cols,position:'absolute',inset:0}});
+    week.forEach((iso,di)=>{
+      const inMonth=Number(iso.slice(5,7))-1===month, isToday=iso===t, isSel=iso===sel;
+      cells.appendChild(btn({'data-day':iso,'aria-label':fmtDateLong(iso),...(isSel?{'aria-pressed':'true'}:{}),
+        style:{minWidth:0,height:'100%',border:'none',borderRight:di<6?'1px solid var(--border-soft)':'none',borderRadius:0,padding:'3px 0 0',
+          display:'flex',justifyContent:'center',alignItems:'flex-start',background:isSel?'var(--accent-light)':'transparent',cursor:'pointer'},
+        onClick:()=>{if(Date.now()-calSwipedAt<350)return;setState({calDay:iso});}},
+        span({'data-day-num':iso,...(isToday?{'data-today':'1'}:{}),style:{width:20,height:20,lineHeight:'20px',textAlign:'center',borderRadius:'50%',fontSize:11.5,
+          fontWeight:isToday?800:600,background:isToday?'var(--accent)':'transparent',color:isToday?'var(--on-accent)':'var(--text)',
+          opacity:inMonth?1:.38}},String(Number(iso.slice(8))))));
     });
-    cell.appendChild(div({style:{fontSize:12,fontWeight:isToday?700:400,marginBottom:3,width:22,height:22,display:'flex',alignItems:'center',justifyContent:'center',borderRadius:'50%',background:isToday?'var(--accent)':'transparent',color:isToday?'var(--on-accent)':'var(--text)'}},String(d)));
-    bods.slice(0,2).forEach(b=>{
-      const prop=data.properties.find(p=>p.id===b.propertyId);
-      cell.appendChild(div({style:{fontSize:9,background:STATUS_COL[b.status]||'var(--accent)',color:'var(--on-accent)',borderRadius:3,padding:'1px 4px',marginBottom:2,whiteSpace:'nowrap',overflow:'hidden',textOverflow:'ellipsis',maxWidth:'100%'}},b.guestName.split(' ')[0]+(prop?` · ${prop.name.slice(0,6)}`:'')));
+    row.appendChild(cells);
+    // the bars, over the cells (taps go through to the day)
+    const layer=div({style:{position:'absolute',left:0,right:0,top,bottom:0,pointerEvents:'none'}});
+    stays.forEach(b=>{
+      const seg=staySegment(b,week[0]); if(!seg)return;
+      const lane=laneOf[b.propertyId], past=b.checkOut<t, clash=!!(clashes[b.id]&&clashes[b.id].length);
+      const l=seg.from/7*100, w=(seg.to-seg.from)/7*100;
+      layer.appendChild(div({'data-cal-bar':b.id,'data-lane':String(lane),'data-from':String(seg.from),'data-to':String(seg.to),
+        ...(seg.openStart?{'data-open-start':'1'}:{}),...(seg.openEnd?{'data-open-end':'1'}:{}),...(clash?{'data-clash':'1'}:{}),...(past?{'data-past':'1'}:{}),
+        title:`${b.guestName||'Guest'} · ${nightsOf(b)} night${nightsOf(b)===1?'':'s'}`,
+        style:{position:'absolute',top:lane*(laneH+laneGap),height:laneH,boxSizing:'border-box',
+          left:`calc(${l}% + ${seg.openStart?0:1}px)`,width:`calc(${w}% - ${(seg.openStart?0:1)+(seg.openEnd?0:1)}px)`,
+          background:srcColor(b),color:'var(--src-ink)',opacity:past?.45:1,
+          borderRadius:`${seg.openStart?0:6}px ${seg.openEnd?0:6}px ${seg.openEnd?0:6}px ${seg.openStart?0:6}px`,
+          boxShadow:clash?'0 0 0 2px var(--danger)':'none',
+          fontSize:10.5,fontWeight:700,lineHeight:laneH+'px',padding:'0 5px',whiteSpace:'nowrap',overflow:'hidden',textOverflow:'ellipsis'}},
+        `${firstName(b.guestName)} · ${nightsOf(b)}n`));
     });
-    if(bods.length>2)cell.appendChild(div({style:{fontSize:9,color:'var(--muted)',paddingLeft:2}},`+${bods.length-2} more`));
-    grid.appendChild(cell);
+    row.appendChild(layer);
+    card.appendChild(row);
+  });
+  // swipe left / right on the grid changes the month
+  card.addEventListener('pointerdown',e=>{calSwipe={x:e.clientX,y:e.clientY};});
+  card.addEventListener('pointerup',e=>{
+    if(!calSwipe)return; const dx=e.clientX-calSwipe.x, dy=e.clientY-calSwipe.y; calSwipe=null;
+    if(Math.abs(dx)>50&&Math.abs(dx)>Math.abs(dy)*1.5){calSwipedAt=Date.now();moveCalMonth(dx<0?1:-1);}
+  });
+  card.addEventListener('pointercancel',()=>{calSwipe=null;});
+  wrap.appendChild(card);
+
+  // the day: who arrives, leaves and stays — a tap opens the booking
+  const dayCard=div({'data-cal-day':sel||'',className:'card',style:{padding:'12px 14px',marginTop:12}});
+  if(!sel)dayCard.appendChild(div({style:{fontSize:13,color:'var(--muted)'}},'Tap a day to see who arrives, leaves and stays.'));
+  else{
+    const g=dayGuests(stays,sel);
+    dayCard.appendChild(div({style:{fontWeight:700,fontSize:15,marginBottom:6}},fmtDateLong(sel)));
+    const section=(label,list,kind)=>{
+      if(!list.length)return;
+      dayCard.appendChild(div({className:'label',style:{marginTop:8}},`${label} · ${list.length}`));
+      list.forEach(b=>{const p=data.properties.find(x=>x.id===b.propertyId);
+        dayCard.appendChild(btn({'data-cal-guest':b.id,'data-kind':kind,style:{display:'flex',alignItems:'center',gap:10,width:'100%',minHeight:44,
+          border:'none',borderBottom:'1px solid var(--border-soft)',background:'transparent',padding:'6px 0',textAlign:'left',borderRadius:0},
+          onClick:()=>{setState({tab:'bookings',bookingFilter:'all',expandedBooking:b.id,stayHint:null});
+            // the list is long: bring the opened booking into view
+            setTimeout(()=>{const el=document.querySelector(`[data-booking-id="${b.id}"]`);if(el)el.scrollIntoView({block:'center'});},60);}},
+          span({style:{width:10,height:10,borderRadius:3,background:srcColor(b),flex:'0 0 10px'}}),
+          div({style:{flex:1,minWidth:0}},div({style:{fontWeight:600,fontSize:14,whiteSpace:'nowrap',overflow:'hidden',textOverflow:'ellipsis'}},b.guestName||'Guest'),
+            div({style:{fontSize:12,color:'var(--muted)'}},`${p?p.name:'—'} · ${b.guests||1} guest${(b.guests||1)==1?'':'s'}`)),
+          ico('chevron-right',{style:{color:'var(--light)'}})));
+      });
+    };
+    section('Checking in',g.ins,'in');section('Checking out',g.outs,'out');section('Staying',g.staying,'staying');
+    if(!g.ins.length&&!g.outs.length&&!g.staying.length)dayCard.appendChild(div({style:{fontSize:13,color:'var(--muted)'}},'No guests this day.'));
   }
-  const rem=(7-(firstDay+daysInMonth)%7)%7;
-  for(let i=0;i<rem;i++)grid.appendChild(div({style:{borderBottom:'1px solid var(--border-soft)',minHeight:52}}));
-  calWrap.appendChild(grid);wrap.appendChild(calWrap);
-  wrap.appendChild(div({style:{display:'flex',gap:14,fontSize:12,marginBottom:16,flexWrap:'wrap'}},
-    ...[['var(--accent)','Confirmed'],['var(--info)','Checked In'],['var(--light)','Checked Out']].map(([c,l])=>
-      div({style:{display:'flex',alignItems:'center',gap:5}},div({style:{width:10,height:10,borderRadius:2,background:c}}),l))
-  ));
-  const monthBks=active.filter(b=>{const d=new Date(b.checkIn+'T00:00:00');return d.getFullYear()===year&&d.getMonth()===month;}).sort((a,b2)=>new Date(a.checkIn)-new Date(b2.checkIn));
-  if(monthBks.length>0){
-    wrap.appendChild(h('div',{style:{fontFamily:'var(--display)',fontSize:16,marginBottom:10}},`Bookings this month (${monthBks.length})`));
-    monthBks.forEach(b=>wrap.appendChild(bookingCard(b)));
-  }
+  wrap.appendChild(dayCard);
   return wrap;
 }
 
@@ -2616,7 +2728,7 @@ function bookingCard(b){   // dense row; expands into the full detail
   const nights=diffDays(b.checkIn,b.checkOut);
   const isExpanded=state.expandedBooking===b.id;
   const paid=Number(b.paid||0),total=Number(b.totalAmount||0),due=balanceDue(b);
-  const card=div({className:'card','data-checkin':b.checkIn,style:{marginBottom:8,overflow:'hidden'}});
+  const card=div({className:'card','data-checkin':b.checkIn,'data-booking-id':b.id,style:{marginBottom:8,overflow:'hidden'}});
 
   const row=div({style:{display:'flex',alignItems:'center',gap:11,padding:'10px 12px',cursor:'pointer',
     opacity:b.status==='cancelled'?.6:1},
@@ -4765,14 +4877,8 @@ function renderBookings(){
   const filtered=bookingFilter==='all'?all:all.filter(b=>b.status===bookingFilter);
   const sorted=[...filtered].sort((a,b)=>new Date(b.checkIn)-new Date(a.checkIn));
   const wrap=div({style:{padding:'12px 12px 0'}});
-  wrap.appendChild(div({style:{display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:11}},
-    h('div',{className:'display',style:{fontSize:21}},'Bookings'),
-    div({style:{display:'flex',gap:7}},
-      btn({className:'btn-ghost btn-sm','aria-label':'Calendar',onClick:()=>setState({tab:'calendar',stayHint:null})},
-        ico('calendar-month',{style:{fontSize:16}})),
-      can('edit_bookings')?btn({className:'btn-primary btn-sm',onClick:()=>setState({modal:'addBooking',editItem:null})},
-        ico('plus',{style:{marginRight:4}}),'Add'):null)
-  ));
+  wrap.appendChild(bookingsHead());
+  wrap.appendChild(viewSwitch());
   const counts=s=>s==='all'?all.length:all.filter(b=>b.status===s).length;
   const chips=div({style:{display:'flex',gap:6,marginBottom:12,overflowX:'auto',paddingBottom:2,scrollbarWidth:'none'}});
   [['all','All'],['confirmed','Confirmed'],['checkedin','In'],['checkedout','Out'],['cancelled','Cancelled']].forEach(([s,l])=>{
@@ -6080,7 +6186,9 @@ function renderPropertyModal(){
     const arr=area('arrivalInstructions','Arrival instructions — how to get in, and how to recognise the house',4);
     arr.setAttribute('data-arrival-instructions','1'); wrap.appendChild(arr);
     wrap.appendChild(div({style:{fontSize:11.5,color:'var(--muted)',marginTop:-6,lineHeight:1.45}},
-      'Sent in the arrival message. Kept on this phone and in your encrypted backup only.'));
+      stayActive()
+        ? 'Sent in the arrival message. Stored encrypted with your property: only you and your managers can read it.'
+        : 'Sent in the arrival message. Kept on this phone and in your encrypted backup only.'));
     const wifi=div({style:{display:'grid',gridTemplateColumns:'1fr 1fr',gap:10}});
     wifi.appendChild(field('wifiName','Wi-Fi name'));
     wifi.appendChild(field('wifiPassword','Wi-Fi password'));
@@ -6092,7 +6200,8 @@ function renderPropertyModal(){
     // Property data synced like the Wi-Fi — never in the code; the repo is public.
     wrap.appendChild(heading('Payment details'));
     wrap.appendChild(div({style:{fontSize:12,color:'var(--muted)',lineHeight:1.5,marginTop:-4}},
-      'Sent to Direct and Booking.com guests who still owe a balance — never to Airbnb or other platforms that collect payment themselves. Stored with your property, never in the app\u2019s code.'));
+      'Sent to Direct and Booking.com guests who still owe a balance — never to Airbnb or other platforms that collect payment themselves. '+
+      (stayActive()?'Stored encrypted with your property, never in the app\u2019s code.':'Stored with your property, never in the app\u2019s code.')));
     const upiRow=div({style:{display:'grid',gridTemplateColumns:'1fr 1fr',gap:10}});
     const upiInp=field('upiId','UPI ID (name@bank)'); upiInp.setAttribute('data-pay','upiId');
     upiInp.autocapitalize='none'; upiInp.spellcheck=false;

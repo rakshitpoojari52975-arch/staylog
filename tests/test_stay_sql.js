@@ -67,7 +67,7 @@ for(const run of [1,2]){
     r=psql(DB,['-c','set client_min_messages=warning','-f',F(f)]); ok(`${f} (run ${run})`, !r.err, r.err);
   }
 }
-const check=psql(DB,['-F','|','-f',F('stay/check.sql')]).out.trim().split('\n').filter(Boolean).filter(l=>!/16-encryption/.test(l));   // 16 needs Supabase Vault: test_encryption_sql.js
+const check=psql(DB,['-F','|','-f',F('stay/check.sql')]).out.trim().split('\n').filter(Boolean).filter(l=>!/16-encryption|17-upi/.test(l));   // 16 needs Supabase Vault: test_encryption_sql.js
 const bad=check.filter(l=>!/\|ok/.test(l)&&!/public\.attendance\|ok/.test(l));
 ok('check.sql: every row ok', bad.length===0&&check.length>40, bad.length?bad:check.length);
 ok('the old public tables are untouched', oldBefore===v(`select md5(coalesce((select string_agg(row_to_json(b)::text,'|' order by id) from public.bookings b),'')

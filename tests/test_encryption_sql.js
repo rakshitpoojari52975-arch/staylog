@@ -68,6 +68,7 @@ r = sql(`set stay.importing='on';
   insert into stay.members (account_id, user_id, role, display_name) values ('${RV}','${OWN}','owner','Rakshit'),('${RV}','${MGR}','manager','Priya'),('${ACC}','${OWN2}','owner','Other');
   insert into stay.properties (account_id, id, name, wifi_password, bank_details, arrival_instructions) values
     ('${RV}','p1','Raaya Vasyam','wifi-secret-1','A/c 1234 at a made-up bank','Key under the blue pot'),('${ACC}','q1','Elsewhere','other-wifi',null,null);
+  update stay.properties set upi_id = 'fakeuser@fakebank', upi_payee = 'Fake Payee', upi_qr = 'data:image/png;base64,FAKEQR' where id = 'p1';
   insert into stay.member_properties (account_id, user_id, property_id) values ('${RV}','${MGR}','p1');
   insert into stay.bookings (account_id, id, property_id, guest_name, check_in, check_out, id_proof_type, id_proof_number) values
     ('${RV}','b1','p1','Anita','2026-12-01','2026-12-03','Passport','Z1234567');
@@ -155,17 +156,33 @@ ok('a conflict answers with the server row opened', conf.status === 'conflict' &
 
 ok('a calendar link must still be https (checked before it is encrypted)', /should start with https/.test(as(OWN, `update stay.ical_feeds set url = 'http://x.example' where account_id = '${RV}'`)));
 
+console.log('\n— the UPI details (17-upi.sql, run after encryption started) —');
+ok('before 17, the UPI details are still readable', v(`select upi_id from stay.properties where id = 'p1'`) === 'fakeuser@fakebank');
+r = load('17-upi.sql'); ok('17-upi.sql runs', !r.err, r.err);
+r = load('17-upi.sql'); ok('runs twice', !r.err, r.err);
+ok('…and, encryption being on, encrypts the stored UPI ID, payee and QR', v(`select (upi_id is null and upi_payee is null and upi_qr is null
+  and stay.unseal_text(upi_id_enc) = 'fakeuser@fakebank' and stay.unseal_text(upi_qr_enc) = 'data:image/png;base64,FAKEQR')::text from stay.properties where id = 'p1'`) === 'true');
+const row17 = psql(DB, ['-F', '|', '-f', F('check.sql')]).out.split('\n').find(l => /17-upi/.test(l)) || '';
+ok('check.sql: its row ok', /\|ok$/.test(row17), row17);
+const op = J(as(OWN, `select stay.open_rows('properties', (select jsonb_agg(to_jsonb(p)) from stay.properties p where id = 'p1'))`))[0];
+ok('the owner opens them; the _enc keys are taken out', op.upi_id === 'fakeuser@fakebank' && op.upi_payee === 'Fake Payee' && !('upi_qr_enc' in op), op);
+const pv3 = v(`select version from stay.properties where id = 'p1'`);
+as(OWN, `select stay.apply_change_open('properties', '{"account_id":"${RV}","id":"p1","upi_id":"other@fakebank"}', ${pv3})`);
+ok('a new UPI ID is stored encrypted', v(`select upi_id is null and stay.unseal_text(upi_id_enc) = 'other@fakebank' from stay.properties where id = 'p1'`) === 't');
+ok('nothing readable is left anywhere', v(`select stay.left_readable()`) === '0');
+
 console.log('\n— support access —');
 as(OWN, `select stay.grant_support('${RV}', 2)`);
 const sp = as(OWN, `select stay.support_read('${RV}', 'properties', 10)`) + as(OWN, `select stay.support_read('${RV}', 'bookings', 10)`);
-ok('support reads neither the values nor their ciphertext', !/_enc|new-wifi|IFSC|Z1234567/.test(sp) && /Raaya Vasyam/.test(sp), sp.slice(0, 200));
+ok('support reads neither the values nor their ciphertext', !/_enc|new-wifi|made-up bank|Z1234567|fakebank|FAKEQR/.test(sp) && /Raaya Vasyam/.test(sp), sp.slice(0, 200));
 
 console.log('\n— the way back —');
 ok('stop needs its words', /decrypt everything/.test(v(`select stay.stop_encryption('yes')`)));
 const sp2 = J(v(`select stay.stop_encryption('decrypt everything')`));
 ok('stopped: every value readable again, no ciphertext left', sp2.decrypted_rows >= 4 && v(`select wifi_password from stay.properties where id = 'p1'`) === 'new-wifi-2'
   && v(`select url from stay.ical_feeds`).includes('made-up-token') && v(`select id_proof_number from stay.bookings where id = 'b1'`) === 'Z1234567'
-  && v(`select count(*) from stay.bookings where id_proof_number_enc is not null`) === '0');
+  && v(`select count(*) from stay.bookings where id_proof_number_enc is not null`) === '0'
+  && v(`select upi_id || '|' || upi_qr from stay.properties where id = 'p1'`) === 'other@fakebank|data:image/png;base64,FAKEQR');
 as(OWN, `update stay.properties set wifi_password = 'plain-again' where account_id = '${RV}' and id = 'p1'`);
 ok('…and new writes stay readable', v(`select wifi_password from stay.properties where id = 'p1'`) === 'plain-again');
 const again = J(v(`select stay.start_encryption('start anyway')`));

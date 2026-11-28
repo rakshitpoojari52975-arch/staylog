@@ -43,7 +43,7 @@ for (const f of ['01-schema.sql', '02-functions.sql', '03-access.sql', '04-phase
 ok('stay 01 → 08 load (08 twice)', !r.err, r.err);
 const check = psql(DB, ['-F', '|', '-f', F('check.sql')]).out.trim().split('\n').filter(Boolean);
 // This database has no old tables and no platform admin: only the new schema's rows count here.
-const mine = check.filter(l => !/^old table|^platform admin|16-encryption/.test(l));
+const mine = check.filter(l => !/^old table|^platform admin|16-encryption|17-upi/.test(l));
 ok('check.sql: every row about the new schema ok', mine.every(l => /\|ok/.test(l)), mine.filter(l => !/\|ok/.test(l)));
 sql(`set stay.importing='on';
   insert into stay.accounts (id, name, code) values ('${ACC}', 'Raaya Vasyam', 'raaya');

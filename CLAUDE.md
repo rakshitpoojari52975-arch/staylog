@@ -420,7 +420,8 @@ Rakshit's spec (21 Nov 2026, "Add a 7-day free trial and paid subscriptions
 - **Stages, one PR each:** 1 legal pages (v73) · 2 plans, trial, read-only
   enforcement, admin screen, export (v74) · 3 billing with Razorpay (v75) ·
   (v76 was the paid-on change) · 4a minimisation, audit, support access (v77)
-  · 4b column encryption (v78) · 5 retention, guests' rights, deletion (v79). Phase 10 (clean-up) is separate and still
+  · 4b column encryption (v78) · (v79: UPI encrypted, the calendar
+  redesign) · 5 retention, guests' rights, deletion (v80). Phase 10 (clean-up) is separate and still
   not to be touched.
 - Facts checked when designing: Apple's guidelines (3.1.1 needs in-app
   purchase to unlock features; no 3.1.3 exception fits; outside the US no
@@ -471,6 +472,49 @@ Rakshit's spec (21 Nov 2026, "Add a 7-day free trial and paid subscriptions
 - `docs/breach-runbook.md` (detect, contain — rotating every secret, assess,
   notify owners and the Board within 72 hours with an email template, recover)
   and `docs/region.md` (how to read the region; a move plan to Mumbai, not run).
+
+### v79 — UPI encrypted; the Bookings calendar redesigned
+- **`supabase/stay/17-upi.sql`** (after 16): `properties.upi_id / upi_payee /
+  upi_qr` join `stay.sealed_columns` (`*_enc`, same key, trigger and
+  `open_rows`); if encryption is already on, the stored UPI values are
+  encrypted by the script. `start_encryption` / `stop_encryption` now loop
+  over `sealed_columns` (`reseal_all`, `left_readable`), so a column added to
+  the list later is covered by both. `support_read` hides every `_enc`.
+  `sync.js` `SEALED.properties` has the three. `check.sql` checks it.
+- The property form's captions say, in the new model, that arrival
+  instructions and payment details are stored encrypted with the property.
+- **Bookings: List | Calendar** (`viewSwitch`, `data-view-switch`): one
+  switch under the title in both views (the calendar icon is gone), the
+  choice kept in localStorage `staylog_bookings_view` (`bookingsView`,
+  `setBookingsView`); the bottom tab is "Bookings" for both and opens the
+  view last chosen. `bookingsHead()` is shared.
+- **The calendar** (`renderCalendar`, `data-calendar`): 16px side gutters;
+  weeks of seven `repeat(7, minmax(0, 1fr))` columns (`calWeeks`, Sunday
+  first, adjacent-month days dimmed); no sideways scroll at 360 / 390 / 430.
+  **Stays as bars** (`staySegment`): from the middle of the check-in day to
+  the middle of the check-out day (so a turnover sits side by side), one
+  piece per week, squared at a week edge it crosses (`data-open-start/end`);
+  label "Ananya · 2n" (`firstName`, `nightsOf`), cut only by the bar's
+  width; colour by source from theme tokens `--src-direct / -airbnb /
+  -booking / -other` and `--src-ink` (light and both dark blocks in
+  `index.html`), a key above the grid; past stays faded, cancelled hidden,
+  a double booking (`state._clashes`) outlined in `--danger`. **A row per
+  property** (lane, in `data.properties` order) under All properties, named
+  above the grid ("Rows, top to bottom: 1 … · 2 …"); one row for one
+  property; lanes 17px (21px for one). Bars ignore taps
+  (`pointer-events: none`): the day cell under them takes it.
+- **Month:** ‹ › (44px, `moveCalMonth`), swipe left/right on the grid
+  (pointer events, > 50px and mostly sideways; `touch-action: pan-y`, and
+  the click after a swipe is ignored), **Today** when on another month;
+  today's date in an accent circle.
+- **A day** (`state.calDay`, today by default in the current month): the
+  card under the grid (`data-cal-day`, `dayGuests`) lists Checking in /
+  Checking out / Staying — name, property, guests; a tap opens the booking
+  in the list (`data-booking-id` on the card, scrolled into view) without
+  changing the remembered view. Page bottom padding keeps the card and the
+  last week clear of the tab bar. Managers see only their properties' rows
+  (their data holds only those); staff never see the app.
+- `tests/test_calendar.js`.
 
 ### Stage 4b — v78 (encrypted columns)
 - **`supabase/stay/16-encryption.sql`** (after 15). **Running it encrypts
@@ -1579,6 +1623,7 @@ also fetch from Supabase with `cache: 'no-store'` as a second layer.
     node tests/test_checkboxes.js        # v66: every checkbox keeps its tick — appearance, a tap ticks it, and it looks different ticked (pixels), light and dark
     node tests/test_move_app.js          # phase 3 in the app: Move to the new system — copy, compare (match / mismatch), switch, another phone joins, rollback
     node tests/test_notify_stay.js       # notify in the new model: by account, every owner, own devices/prefs/inbox, amounts + pays_directly_sources, marks, test push
+    node tests/test_calendar.js          # v79: List | Calendar remembered, fits 360/390/430 (7 columns, 16px gutters, no overflow), bars (half days, week wrap squared, turnover side by side, label, source colours, past faded, cancelled hidden, clash outlined), property rows, ‹ › / swipe / Today, the day card + opening a booking, clear of the tab bar, dark tokens
     node tests/test_encryption_app.js    # v78: pulled rows opened (no ciphertext on the phone, nothing sent back), changes through apply_change_open, "" clears, fallback before 16, one full re-read, calendar links opened
     STAYLOG_PG="…" node tests/test_encryption_sql.js # 16-encryption.sql: key made once, nothing until started, start refusals (word, Aadhaar left, old phones named; anyway), all stored values encrypted, who can open (owner/manager/feeds owner-only/server; not stranger/other account/staff), writes, "" clears, Aadhaar shortened then encrypted, support never sees them, stop and start again
     node tests/test_privacy_app.js       # v77: Aadhaar last 4 in the form (old/pasted/partial/other type/passport), notes guard, Support access + activity in Account settings, export logged, admin support read, a retired app neither pulls nor sends
