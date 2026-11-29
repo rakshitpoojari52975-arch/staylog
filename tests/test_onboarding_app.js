@@ -30,7 +30,7 @@ const STUB = (o) => `(function(){
     settings:{name:'${o.name || 'Raaya Vasyam'}',code:'${o.code || 'raaya'}',time_zone:'Asia/Kolkata',currency:'INR',pays_directly_sources:['Direct','Booking.com'],owner_name:'Rakshit',
       migrated_from:${o.migrated === false ? 'null' : "'old-owner'"}},
     legalPending:${o.legal ? "[{document:'privacy',version:'2026-11-21'},{document:'terms',version:'2026-11-21'}]" : '[]'},
-    pinv:[{code:'waiting-invite-0000000001',label:'Asha, Goa',created_at:'2026-11-15T10:00:00Z',expires_at:'2026-11-29T00:00:00Z',used_by:null}]};
+    pinv:[{code:'waiting-invite-0000000001',label:'Asha, Goa',created_at:new Date(Date.now()-3*864e5).toISOString(),expires_at:new Date(Date.now()+7*864e5).toISOString(),used_by:null}]};   // relative: a fixed date once expired under the test
   const access=()=>S.role==='owner'?{role:'owner',permissions:{edit_bookings:true,send_messages:true,mark_paid:true,see_money:true,add_expenses:true,manage_staff:true,edit_properties:true},properties:null}
     :{role:'manager',permissions:{edit_bookings:true,send_messages:true,mark_paid:true,see_money:false,add_expenses:true,manage_staff:false,edit_properties:false},properties:['p1']};
   function q(table){const st={f:[],op:'select',val:null};

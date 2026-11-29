@@ -86,9 +86,10 @@ ok('a stranger gets nothing', asv(X, `select coalesce(public.staff_profile()::te
 ok('anon cannot call it', /permission denied/.test(psql(DB, ['-c', `begin; set local role anon; select public.staff_profile(); rollback;`]).err));
 
 console.log('\n— marking at a property —');
-let m = J(asv(HIM, `select public.staff_mark_today_at('p1')`));
+// (the public wrapper her page calls is in 12-plans.sql since v80: test_plans_sql.js)
+let m = J(asv(HIM, `select stay.staff_mark_today_at('p1')`));
 ok('not one of his properties: refused', m && m.ok === false && m.reason === 'not_your_property', m);
-m = J(asv(HER, `select public.staff_mark_today_at('p2')`));
+m = J(asv(HER, `select stay.staff_mark_today_at('p2')`));
 ok('at one of hers: marked, with the property', m && m.ok === true && v(`select property_id from stay.attendance where staff_id='s1'`) === 'p2', m);
 ok('the wage line is charged there', v(`select property_id || '|' || amount from stay.expenses where staff_id='s1' and source_mark_id is not null`) === 'p2|500');
 m = J(asv(HIM, `select stay.staff_mark_today()`));   // the public wrapper comes with the cutover

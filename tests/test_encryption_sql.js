@@ -157,7 +157,7 @@ ok('a conflict answers with the server row opened', conf.status === 'conflict' &
 ok('a calendar link must still be https (checked before it is encrypted)', /should start with https/.test(as(OWN, `update stay.ical_feeds set url = 'http://x.example' where account_id = '${RV}'`)));
 
 console.log('\n— the UPI details (17-upi.sql, run after encryption started) —');
-ok('before 17, the UPI details are still readable', v(`select upi_id from stay.properties where id = 'p1'`) === 'fakeuser@fakebank');
+ok('since v80 the UPI details are on 16\'s list: encrypted when it started, with the rest', v(`select (upi_id is null and upi_id_enc is not null)::text from stay.properties where id = 'p1'`) === 'true');
 r = load('17-upi.sql'); ok('17-upi.sql runs', !r.err, r.err);
 r = load('17-upi.sql'); ok('runs twice', !r.err, r.err);
 ok('…and, encryption being on, encrypts the stored UPI ID, payee and QR', v(`select (upi_id is null and upi_payee is null and upi_qr is null

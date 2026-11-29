@@ -21,3 +21,6 @@ select 'stay.loans.staff_id may be empty' as "check",
        case when (select is_nullable from information_schema.columns
                   where table_schema = 'stay' and table_name = 'loans' and column_name = 'staff_id') = 'YES'
             then 'ok' else 'PROBLEM — run this script again' end as result;
+
+-- No function in `stay` may be executed by PUBLIC or anon (v80; see 02).
+do $np$ begin perform stay.no_public_execute(); end $np$;

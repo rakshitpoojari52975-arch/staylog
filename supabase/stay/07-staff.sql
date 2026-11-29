@@ -93,9 +93,9 @@ begin
 end $$;
 
 -- Her page calls the public names (the cutover's wrappers live there too).
+-- public.staff_mark_today_at is defined once, in 12-plans.sql (it answers
+-- "paused" when the account is read-only). Run in order, 12 always follows.
 create or replace function public.staff_profile() returns jsonb language sql volatile as $w$ select stay.staff_profile() $w$;
-create or replace function public.staff_mark_today_at(p_property text) returns jsonb language sql volatile as
-  $w$ select stay.staff_mark_today_at(p_property) $w$;
 
 do $g$
 declare f text;
@@ -103,8 +103,7 @@ begin
   foreach f in array array['stay.staff_works_at()','stay.my_properties()'] loop
     execute format('revoke all on function %s from public, anon, authenticated', f);
   end loop;
-  foreach f in array array['stay.staff_profile()','stay.staff_mark_today_at(text)',
-                           'public.staff_profile()','public.staff_mark_today_at(text)'] loop
+  foreach f in array array['stay.staff_profile()','stay.staff_mark_today_at(text)','public.staff_profile()'] loop
     execute format('revoke all on function %s from public, anon', f);
     execute format('grant execute on function %s to authenticated', f);
   end loop;
@@ -117,5 +116,8 @@ select 'staff "Works at"' as "check",
                          and column_name = 'works_at') then 'ok' else 'PROBLEM — run this script again' end as result
 union all
 select 'her page: profile and marking at a property',
-       case when to_regprocedure('public.staff_profile()') is not null and to_regprocedure('public.staff_mark_today_at(text)') is not null
+       case when to_regprocedure('public.staff_profile()') is not null and to_regprocedure('stay.staff_mark_today_at(text)') is not null
             then 'ok' else 'PROBLEM — run this script again' end;
+
+-- No function in `stay` may be executed by PUBLIC or anon (v80; see 02).
+do $np$ begin perform stay.no_public_execute(); end $np$;

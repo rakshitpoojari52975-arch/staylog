@@ -59,6 +59,7 @@ function world(over={}){
       if(h.apikey!=='service-key')return res(401,{});
       if(u.pathname==='/auth/v1/user'){const id=W.users[(h.Authorization||'').replace('Bearer ','')];return id?res(200,{id}):res(401,{});}
       const t=u.pathname.replace('/rest/v1/',''), T=W.tables[t], q=[...u.searchParams];
+      if(t==='app_status'&&!T)return res(200,[{id:1,model:'public'}]);   // v80: read every time; the old model here
       if(!T)return res(404,{});
       if(m==='GET')return res(200,T.filter(r=>match(r,q)));
       if(m==='DELETE'){W.tables[t]=T.filter(r=>!match(r,q));return res(204);}

@@ -242,11 +242,16 @@ end $$;
 -- The only way the platform admin reads an account's records: a live grant,
 -- an allowed table, at most 200 rows, and every read in the log (the owner
 -- sees it). Secrets are left out: Wi-Fi password, bank and UPI details, the
--- signature and the QR; calendar links are not readable at all.
+-- arrival instructions, the signature and the QR, and every encrypted column
+-- (<column>_enc, 16-encryption.sql and after — by name, so a column
+-- encrypted later is hidden too); calendar links are not readable at all.
+-- The one definition (v80; 16 and 17 once redefined it).
 create or replace function stay.support_read(p_account uuid, p_table text, p_limit integer default 50) returns jsonb
 language plpgsql security definer set search_path = stay, pg_temp volatile as $$
 declare rows jsonb; n integer;
-        hide text[] := array['wifi_password','bank_details','upi_id','upi_payee','upi_qr','signature'];
+        hide text[] := array['wifi_password','bank_details','upi_id','upi_payee','upi_qr','signature','arrival_instructions']
+                       || coalesce((select array_agg(c.column_name::text) from information_schema.columns c
+                                     where c.table_schema = 'stay' and c.table_name = p_table and c.column_name like '%\_enc'), '{}');
 begin
   if not stay.is_platform_admin() then raise exception 'Platform admins only' using errcode = '42501'; end if;
   if (stay.live_support_grant(p_account)).id is null then
@@ -352,3 +357,6 @@ do $v$ begin
     update public.app_status set min_version = greatest(min_version, 77) where id = 1 and model = 'stay';
   end if;
 end $v$;
+
+-- No function in `stay` may be executed by PUBLIC or anon (v80; see 02).
+do $np$ begin perform stay.no_public_execute(); end $np$;

@@ -164,10 +164,13 @@ function db(env: Env, fetchImpl: Fetch) {
     rpc: (name: string, body: unknown) => call('POST', `rpc/${name}`, body),
     col: () => d.stay ? 'account_id' : 'owner_id',
     mine,
-    // Read once per request, from public: which model is live.
+    // Read once per request, from public: which model is live. Fails closed
+    // (v80): if it cannot be read, nothing is sent — guessing the old model
+    // would read the wrong tables and remind the wrong people.
     model: async () => {
-      const rows = await call('GET', 'app_status?id=eq.1&select=model', undefined, {}, '').catch(() => null);
-      d.stay = !!(Array.isArray(rows) && rows[0] && rows[0].model === 'stay');
+      const rows = await call('GET', 'app_status?id=eq.1&select=model', undefined, {}, '');
+      if (!Array.isArray(rows) || !rows[0] || !rows[0].model) throw new Error('public.app_status has no model');
+      d.stay = rows[0].model === 'stay';
       return d.stay ? 'stay' : 'public';
     },
     // Who receives a tenant's reminders: the owner (old); the account's
@@ -230,10 +233,12 @@ function db(env: Env, fetchImpl: Fetch) {
   return d;
 }
 
-const sameSecret = (a: string, b: string) => {
-  if (!a || !b || a.length !== b.length) return false;
-  let x = 0; for (let i = 0; i < a.length; i++) x |= a.charCodeAt(i) ^ b.charCodeAt(i); return x === 0;
-};
+// Constant-time, as in billing (a copy; tests/test_function_helpers.js keeps them equal).
+export function sameText(a: string, b: string): boolean {
+  const x = new TextEncoder().encode(a), y = new TextEncoder().encode(b); let d = x.length ^ y.length;
+  for (let i = 0; i < Math.max(x.length, y.length); i++) d |= (x[i] || 0) ^ (y[i] || 0);
+  return d === 0;
+}
 const istDate = (ms: number, addDays = 0) => new Date(ms + 5.5 * 3600e3 + addDays * 86400e3).toISOString().slice(0, 10);
 const rupees = (n: number) => '₹' + Number(n).toLocaleString('en-IN', Number(n) % 1 ? { minimumFractionDigits: 2, maximumFractionDigits: 2 } : {});
 const fmtDay = (iso: string) => new Date(iso + 'T00:00:00Z').toLocaleDateString('en-IN', { day: 'numeric', month: 'short', timeZone: 'UTC' });
@@ -567,7 +572,7 @@ export async function accountDaily(a: Account, d: ReturnType<typeof db>, nowMs: 
         url: './#open=cloud', tag: `conflict-${s.device_id}` } });
   }
   // The encrypted backup: none in 3 days (quiet until the first exists). Owners only.
-  const last = (await d.get(`backups?${T}&select=created_at&order=created_at.desc&limit=1`).catch(() => []) || [])[0];
+  const last = (await d.get(`backups?${T}&select=created_at&order=created_at.desc&limit=1`) || [])[0];
   if (last && Date.parse(last.created_at) < nowMs - BACKUP_DAYS * 86400e3) {
     const days = Math.floor((nowMs - Date.parse(last.created_at)) / 86400e3);
     out.push({ alert: 'backup', key: `backup:${today}`, need: { ownerOnly: true }, push: {
@@ -592,24 +597,20 @@ async function inPool<T>(items: T[], limit: number, work: (x: T) => Promise<void
 }
 async function allAccounts(d: ReturnType<typeof db>): Promise<Account[]> {
   const out: Account[] = [];
-  // v74 adds the plan columns; before 12-plans.sql, read without them.
-  let cols = 'id,name,time_zone,currency,pays_directly_sources,plan,status,trial_ends_at';
+  const cols = 'id,name,time_zone,currency,pays_directly_sources,plan,status,trial_ends_at';
   for (let from = 0; ; from += 1000) {
-    let page;
-    try { page = await d.get(`accounts?select=${cols}&order=id&limit=1000&offset=${from}`) || []; }
-    catch (e) { if (!cols.includes('plan')) throw e; cols = 'id,name,time_zone,currency,pays_directly_sources'; from -= 1000; continue; }
+    const page = await d.get(`accounts?select=${cols}&order=id&limit=1000&offset=${from}`) || [];
     out.push(...page);
     if (page.length < 1000) return out;
   }
 }
 // v74: accounts whose trial or plan has ended get no reminders (Postgres
-// decides, through 12-plans.sql; before it every account is writable).
+// decides, 12-plans.sql). One call for every account: if it fails, the run
+// stops (v80: fails closed, rather than remind everyone).
 async function readOnlyOf(d: ReturnType<typeof db>, ids: string[]): Promise<Set<string>> {
   if (!ids.length) return new Set();
-  try {
-    const rows: { account_id: string; can_write: boolean }[] = await d.rpc('accounts_can_write', { p_accounts: ids }) || [];
-    return new Set(rows.filter(r => r.can_write === false).map(r => r.account_id));
-  } catch { return new Set(); }
+  const rows: { account_id: string; can_write: boolean }[] = await d.rpc('accounts_can_write', { p_accounts: ids }) || [];
+  return new Set(rows.filter(r => r.can_write === false).map(r => r.account_id));
 }
 
 // ── the handler ──────────────────────────────────────────────────────────────
@@ -619,7 +620,17 @@ export async function handle(req: Request, env: Env, fetchImpl: Fetch = fetch as
   if (!env.SUPABASE_URL || !env.SUPABASE_SERVICE_ROLE_KEY) return json({ error: 'function is missing its Supabase settings' }, 500);
   const d = db(env, fetchImpl);
   const body = await req.json().catch(() => ({}));
-  await d.model();
+  try { await d.model(); } catch (e) {
+    const msg = (e as Error)?.message || String(e);
+    console.log(`notify: stopped — which model is live could not be read: ${msg}`);
+    return json({ error: 'which model is live could not be read', detail: msg }, 503);
+  }
+  try { return await answer(); } catch (e) {
+    const msg = (e as Error)?.message || String(e);
+    console.log(`notify: run stopped — ${msg}`);
+    return json({ error: 'the run stopped', detail: msg }, 500);
+  }
+  async function answer(): Promise<Response> {
   // One reminder for a tenant, to each of its recipients, by their own choices.
   // New model: the recipients are the members the reminder's need routes to.
   const team = new Map<string, Member[]>();
@@ -635,7 +646,7 @@ export async function handle(req: Request, env: Env, fetchImpl: Fetch = fetch as
 
   const given = req.headers.get('x-cron-secret') || '';
   if (given) {
-    if (!sameSecret(given, String(env.PUSH_CRON_SECRET || ''))) return json({ error: 'not allowed' }, 401);
+    if (!env.PUSH_CRON_SECRET || !sameText(given, String(env.PUSH_CRON_SECRET))) return json({ error: 'not allowed' }, 401);
     if (body && body.job === 'daily' && d.stay) {
       // New model (v69): the cron runs hourly; each account is handled from
       // 9 AM on its own clock (a missed hour is caught by the next one; each
@@ -651,7 +662,11 @@ export async function handle(req: Request, env: Env, fetchImpl: Fetch = fetch as
       await inPool(due, POOL, async a => {
         try {
           for (const item of await accountDaily(a, d, nowMs)) report.push(...await toAll(a.id, item.key, item.alert, item.push, item.need));
-        } catch (e) { failed.push({ account: a.id, error: (e as Error)?.message || String(e) }); }
+        } catch (e) {
+          const msg = (e as Error)?.message || String(e);
+          console.log(`notify: account ${a.id} failed — ${msg}`);
+          failed.push({ account: a.id, error: msg });
+        }
       });
       return json({ ok: true, job: 'daily', accounts: due.length, report, ...(failed.length ? { failed } : {}), ...(skipped.length ? { skipped } : {}) });
     }
@@ -710,6 +725,7 @@ export async function handle(req: Request, env: Env, fetchImpl: Fetch = fetch as
     sent += r.sent; gone += r.gone;
   }
   return json({ ok: true, sent, gone, ...(sent || gone ? {} : { skipped: 'no devices' }) });
+  }
 }
 
 // deno-lint-ignore no-explicit-any

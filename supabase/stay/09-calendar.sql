@@ -62,3 +62,6 @@ do $v$ begin
     update public.app_status set min_version = greatest(min_version, 68) where id = 1 and model = 'stay';
   end if;
 end $v$;
+
+-- No function in `stay` may be executed by PUBLIC or anon (v80; see 02).
+do $np$ begin perform stay.no_public_execute(); end $np$;

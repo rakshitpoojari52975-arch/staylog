@@ -16,7 +16,22 @@
 -- ─────────────────────────────────────────────────────────────────────────────
 
 -- ── nothing by default ───────────────────────────────────────────────────────
-revoke all on all tables in schema stay from public, anon, authenticated;
+-- Nobody but these grants: public and anon get nothing on any table. The
+-- signed-in role's grants are taken back only where Supabase's default ALL is
+-- still there (TRUNCATE, which no script grants, says so): a re-run (v80)
+-- must not strip the grants later scripts add on these tables (13's GSTIN
+-- column on accounts, for one).
+revoke all on all tables in schema stay from public;
+do $rv$ declare t text; begin
+  if to_regrole('anon') is not null then execute 'revoke all on all tables in schema stay from anon'; end if;
+  if to_regrole('authenticated') is not null then
+    for t in select tablename from pg_tables where schemaname = 'stay' loop
+      if has_table_privilege('authenticated', format('stay.%I', t), 'TRUNCATE') then
+        execute format('revoke all on stay.%I from authenticated', t);
+      end if;
+    end loop;
+  end if;
+end $rv$;
 revoke all on schema stay from public, anon;
 grant usage on schema stay to authenticated;
 alter default privileges in schema stay revoke all on tables from public, anon, authenticated;
@@ -24,11 +39,23 @@ alter default privileges in schema stay revoke all on functions from public, ano
 
 -- The Edge Functions (service role) see everything and filter by account_id
 -- themselves; row-level security does not apply to them.
-do $svc$ begin
+do $svc$ declare f text; begin
   if exists (select 1 from pg_roles where rolname = 'service_role') then
     grant usage on schema stay to service_role;
-    grant all on all tables in schema stay to service_role;
-    grant execute on all functions in schema stay to service_role;
+    -- 01-schema.sql's tables, by name (v80: "all tables in schema" gave it
+    -- ALL on a later script's tables on a re-run, append-only ones included;
+    -- each later script grants what the functions need on its own)
+    foreach f in array array['accounts','platform_admins','members','properties','member_properties','staff',
+        'staff_properties','staff_logins','invites','bookings','loans','expenses','loan_repayments','attendance',
+        'utensil_marks','receipt_series','ical_feeds','ical_events','push_subscriptions','notification_prefs',
+        'push_log','sync_status','backups'] loop
+      execute format('grant all on stay.%I to service_role', f);
+    end loop;
+    -- 02's functions (v80: by name; "all functions in schema" picked up a
+    -- later script's on a re-run, ones meant for the SQL editor only)
+    for f in select unnest(stay.core_functions()) loop
+      execute format('grant execute on function %s to service_role', f);
+    end loop;
   end if;
 end $svc$;
 
@@ -68,7 +95,15 @@ select stay._policy('member_properties', 'owner adds',    'for insert with check
 select stay._policy('member_properties', 'owner removes', 'for delete using (stay.is_owner(account_id))');
 grant select, insert, delete on stay.member_properties to authenticated;
 
-select stay._policy('invites', 'owner', 'for all using (stay.is_owner(account_id)) with check (stay.is_owner(account_id))');
+-- The owner's invites: read, add (managers only — new owners join by a
+-- platform invite), withdraw (expires_at). v65 (08-team.sql) narrowed the
+-- old "owner" ALL policy to these; since v80 they are made here, so a re-run
+-- of this script can no longer bring the wide one back.
+drop policy if exists "owner" on stay.invites;
+select stay._policy('invites', 'owner reads', 'for select using (stay.is_owner(account_id))');
+select stay._policy('invites', 'owner invites managers',
+  'for insert with check (stay.is_owner(account_id) and role = ''manager'' and used_by is null)');
+select stay._policy('invites', 'owner withdraws', 'for update using (stay.is_owner(account_id)) with check (stay.is_owner(account_id))');
 grant select, insert on stay.invites to authenticated;
 grant update (expires_at) on stay.invites to authenticated;
 
@@ -169,3 +204,6 @@ select stay._policy('backups', 'owner', 'for all using (stay.is_owner(account_id
 grant select, insert, delete on stay.backups to authenticated;
 
 drop function stay._policy(text, text, text);
+
+-- No function in `stay` may be executed by PUBLIC or anon (v80; see 02).
+do $np$ begin perform stay.no_public_execute(); end $np$;

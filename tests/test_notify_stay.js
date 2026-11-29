@@ -55,6 +55,9 @@ function world(stay, pub) {
       const S = h['Accept-Profile'] === 'stay' ? W.stay : W.pub;
       const t = u.pathname.replace('/rest/v1/', ''), q = [...u.searchParams];
       if (S === W.pub) W.touchedPublic.push(m + ' ' + t);
+      // 12-plans.sql (v74): every account here may be written, unless W.readOnly names it
+      if (t === 'rpc/accounts_can_write') return W.canWriteDown ? res(500, { message: 'down' })
+        : res(200, JSON.parse(init.body).p_accounts.map(a => ({ account_id: a, can_write: !(W.readOnly || []).includes(a) })));
       const T = S[t]; if (!T) return res(404, {});
       if (m === 'GET') {
         let rows = T.filter(r => match(r, q));
@@ -179,6 +182,24 @@ const post = (body, headers = {}) => new Request('https://proj.supabase.co/funct
   { const W = world(base(), { app_status: [{ id: 1, model: 'public' }], push_subscriptions: [], sync_status: [] });
     await F.handle(post({ job: 'daily' }, CRON), ENV, W.fetch, NOW);
     ok('model public: nothing read from `stay`', W.pushes.length === 0 && W.touchedPublic.includes('GET push_subscriptions')); }
+
+  console.log('\n— fails closed (v80) —');
+  const quiet = async fn => { const logs = [], cl = console.log; console.log = (...a) => logs.push(a.join(' ')); try { return [await fn(), logs]; } finally { console.log = cl; } };
+  const arrival = () => world({ ...base(), bookings: [B({ id: 'arr', check_in: '2026-10-21', check_out: '2026-10-24', status: 'confirmed' })] });
+  { const W = arrival(); W.pub.app_status = [];
+    const [r, logs] = await quiet(() => F.handle(post({ job: 'daily' }, CRON), ENV, W.fetch, NOW));
+    ok('the model cannot be read: 503, nothing sent, nothing read from either schema, logged',
+      r.status === 503 && W.pushes.length === 0 && W.touchedPublic.every(x => x === 'GET app_status') && logs.some(l => /model is live could not be read/.test(l)), r.status); }
+  { const W = arrival(); delete W.pub.app_status;
+    const [r] = await quiet(() => F.handle(post({ job: 'daily' }, CRON), ENV, W.fetch, NOW));
+    ok('…nor when the read itself fails (it never falls back to the old model)', r.status === 503 && W.pushes.length === 0, r.status); }
+  { const W = arrival(); W.canWriteDown = true;
+    const [r, logs] = await quiet(() => F.handle(post({ job: 'daily' }, CRON), ENV, W.fetch, NOW));
+    ok('accounts_can_write fails: the run stops, nobody reminded, logged', r.status === 500 && W.pushes.length === 0 && logs.some(l => /run stopped/.test(l)), r.status); }
+  { const W = arrival();
+    const r = await F.handle(post({ job: 'daily' }, CRON), { ...ENV, PUSH_CRON_SECRET: '' }, W.fetch, NOW);
+    const r2 = await F.handle(post({ job: 'daily' }, { 'x-cron-secret': 'cron-secret-12' }), ENV, W.fetch, NOW);
+    ok('no secret set, or a near miss: refused', r.status === 401 && r2.status === 401 && W.pushes.length === 0); }
 
   console.log(`\n${pass} passed, ${fail} failed`);
   process.exit(fail ? 1 : 0);

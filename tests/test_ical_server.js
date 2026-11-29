@@ -75,10 +75,10 @@ function world(o = {}) {
         return id ? res(200, { id }) : res(401, {}); }
       const t = u.pathname.replace('/rest/v1/', '');
       if (t === 'app_status') return res(200, [{ id: 1, model: W.model }]);
-      // v74: 12-plans.sql's answer (absent unless the test sets W.readOnly)
+      // v74: 12-plans.sql's answer (every account writable unless W.readOnly names it; W.canWriteDown: it fails)
       if (t === 'rpc/accounts_can_write') {
-        if (!W.readOnly) return res(404, { message: 'function not found' });
-        return res(200, JSON.parse(init.body).p_accounts.map(a => ({ account_id: a, can_write: !W.readOnly.has(a) })));
+        if (W.canWriteDown) return res(500, { message: 'down' });
+        return res(200, JSON.parse(init.body).p_accounts.map(a => ({ account_id: a, can_write: !(W.readOnly && W.readOnly.has(a)) })));
       }
       if (t === 'rpc/open_rows') {                   // 16-encryption.sql, for the server's key: the link opened
         const a = JSON.parse(init.body); W.opened = (W.opened || 0) + 1;
@@ -374,21 +374,34 @@ const post = h => new Request('https://proj.supabase.co/functions/v1/ical-sync',
     await run(W2);
     ok('no pepper set: nothing sent', !W2.fp); }
 
-  console.log('\n— pasted before 09-calendar.sql has run —');
+  console.log('\n— fails closed (v80): nothing guessed, failures logged —');
   { const W = world();
-    W.fail.ical_runs = () => true;                                    // no such table yet
+    W.fail.ical_runs = () => true;                                    // the run records cannot be written
     const A = W.feed(ACC, 'fa', 'p1', 'Airbnb');
-    W.feeds[A] = ICS([['early@airbnb', '2026-12-01', '2026-12-03', RES], ['phone@airbnb', '2026-12-05', '2026-12-07', RES]]);
-    // a stay the phone had already imported; its event was never marked announced
-    const pid = own({ feed_id: 'fa', uid: 'phone@airbnb' });
-    W.stay.ical_events.push({ account_id: ACC, feed_id: 'fa', uid: 'phone@airbnb', property_id: 'p1', platform: 'Airbnb', start_date: '2026-12-05', end_date: '2026-12-07',
-      kind: 'reserved', gone_at: null, imported_booking_id: pid, announced_at: null });
-    W.stay.bookings.push({ account_id: ACC, id: pid, property_id: 'p1', check_in: '2026-12-05', check_out: '2026-12-07', status: 'confirmed', source: 'Airbnb', guest_name: 'Airbnb guest', version: 3 });
-    let r = await run(W, { authorization: 'Bearer tok-owner' });
-    ok('the import still runs (the new stay becomes a booking)', !!W.booking(own({ feed_id: 'fa', uid: 'early@airbnb' })), W.stay.bookings.map(b => b.id));
-    ok('…but nothing is announced: every stored stay would look new', W.posted.length === 0 && W.ev('fa', 'phone@airbnb').announced_at == null, W.posted);
-    W.fetchedUrls = []; r = await run(W, { authorization: 'Bearer tok-owner' });
-    ok('…and Import now is not held back', W.fetchedUrls.length === 1 && !r.throttled, r); }
+    W.feeds[A] = ICS([['early@airbnb', '2026-12-01', '2026-12-03', RES]]);
+    const logs = []; const cl = console.log; console.log = (...a) => logs.push(a.join(' '));
+    let r; try { r = await run(W); } finally { console.log = cl; }
+    ok('no run record (09-calendar.sql): the run stops, logged, nothing imported or announced',
+      !!r.error && !W.booking(own({ feed_id: 'fa', uid: 'early@airbnb' })) && W.posted.length === 0 && logs.some(l => /run stopped/.test(l)), r); }
+  { const W = world(); W.canWriteDown = true;
+    const A = W.feed(ACC, 'fa', 'p1', 'Airbnb');
+    W.feeds[A] = ICS([['early@airbnb', '2026-12-01', '2026-12-03', RES]]);
+    const logs = []; const cl = console.log; console.log = (...a) => logs.push(a.join(' '));
+    let r; try { r = await run(W); } finally { console.log = cl; }
+    ok('accounts_can_write fails: the run stops (one call for every account), no feed read, logged',
+      !!r.error && W.fetchedUrls.length === 0 && logs.some(l => /accounts_can_write/.test(l)), r); }
+  { const W = world(); W.model = '';
+    const r = await F.handle(post(CRON), ENV, W.fetch, { clock });
+    ok('the model cannot be read: 503, nothing read from either schema', r.status === 503 && !(W.touchedPublic || []).some(x => /ical_feeds/.test(x)), r.status); }
+  { const W = world();
+    const A = W.feed(ACC, 'fa', 'p1', 'Airbnb'), B2 = W.feed(ACC2, 'fq', 'q1', 'Airbnb');
+    W.feeds[A] = ICS([['a@airbnb', '2026-12-01', '2026-12-03', RES]]); W.feeds[B2] = ICS([['b@airbnb', '2026-12-01', '2026-12-03', RES]]);
+    let n = 0; W.fail.ical_runs = (m, u) => m === 'PATCH' && u.searchParams.get('account_id') === 'eq.' + ACC && !u.searchParams.has('or') && n++ === 0;
+    const logs = []; const cl = console.log; console.log = (...a) => logs.push(a.join(' '));
+    let r; try { r = await run(W); } finally { console.log = cl; }
+    const mine = (r.accounts || []).find(x => x.account === ACC), other = (r.accounts || []).find(x => x.account === ACC2);
+    ok("one account's run record not saved: that account says so, logged; the other is fine",
+      mine && /run record could not be saved/.test(mine.error || '') && other && !other.error && logs.some(l => /run record could not be saved/.test(l)), r.accounts); }
 
   console.log('\n— a long history —');
   { const W = world();

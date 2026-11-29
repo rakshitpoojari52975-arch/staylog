@@ -225,9 +225,16 @@
     const r = fn(d.transaction(STORE, mode).objectStore(STORE)); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
   }));
 
+  // Read on every render (isActive), so the parse is kept until the stored text changes.
+  let modelRaw, modelVal = null;
   function model() {
-    try { const m = JSON.parse(localStorage.getItem(MODEL_KEY) || 'null'); return m && m.mode === 'stay' && m.user && m.account ? m : null; }
-    catch { return null; }
+    let raw = null;
+    try { raw = localStorage.getItem(MODEL_KEY); } catch { return null; }
+    if (raw === modelRaw) return modelVal;
+    modelRaw = raw;
+    try { const m = JSON.parse(raw || 'null'); modelVal = m && m.mode === 'stay' && m.user && m.account ? m : null; }
+    catch { modelVal = null; }
+    return modelVal;
   }
   const nsOf = m => m ? `${m.user}:${m.account}` : '';
 
@@ -679,6 +686,20 @@
     if (any) apply(clone(now));
   }
 
+  // v80: who I am here (role, account, the properties a manager holds), for
+  // every render. Cheap: status() works out the whole outbox, this does not.
+  // Kept until the model, the server's answer (S.me) or admin flag changes.
+  let acc = null;
+  function access() {
+    const m = model();
+    if (!m) return null;
+    const me = (S && S._ns === nsOf(m) && S.me) || null, pa = !!(S && S._ns === nsOf(m) && S.platformAdmin);
+    if (!acc || acc.account !== m.account || acc.user !== m.user || acc.me !== me || acc.platformAdmin !== pa)
+      acc = { account: m.account, user: m.user, me, role: me ? me.role || null : null,
+        properties: me ? (me.properties || null) : null, platformAdmin: pa };
+    return acc;
+  }
+
   function status() {
     const m = model();
     let pending = 0;
@@ -714,10 +735,12 @@
       started = true;
       pollTimer = setInterval(() => { if (!document.hidden) syncNow(); }, POLL_MS);
       window.addEventListener('online', () => syncNow());
-      window.addEventListener('focus', () => syncNow());
-      document.addEventListener('visibilitychange', () => { if (!document.hidden) syncNow(); });
+      // Returning to the app is app.js onReturn(), the one place (v80).
     },
     status,
+    access,
+    // light: the marks the server holds for a missing rate (read each sync)
+    heldMarks: () => (S && S.heldMarks) || [],
     onChange: fn => listeners.push(fn),
     // Reapply: put this device's value back on those fields; it goes up next sync.
     reapply(table, id) {

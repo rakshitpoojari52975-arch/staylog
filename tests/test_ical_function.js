@@ -72,6 +72,7 @@ function world(){
       if(u.pathname==='/auth/v1/user'){const id=W.userTokens[(h.Authorization||'').replace('Bearer ','')];
         return id?res(200,{id}):res(401,{msg:'invalid token'});}
       const table=u.pathname.replace('/rest/v1/',''), q=u.searchParams;
+      if(table==='app_status')return res(200,[{id:1,model:'public'}]);   // v80: read every time; the old model here
       const eq=k=>{const v=q.get(k);return v&&v.startsWith('eq.')?decodeURIComponent(v.slice(3)):null;};
       if(table==='ical_feeds'&&method==='GET'){
         let rows=W.feeds; if(eq('owner_id'))rows=rows.filter(f=>f.owner_id===eq('owner_id'));return res(200,rows);}

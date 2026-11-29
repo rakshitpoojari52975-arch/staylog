@@ -110,7 +110,7 @@ checks as (
   select 'her paydays on her page (14-paid-on.sql)',
          case when to_regprocedure('stay.staff_standing()') is not null
                    and position('paydays' in pg_get_functiondef(to_regprocedure('stay.staff_standing()'))) > 0
-              then 'ok' else 'not yet — run 14-paid-on.sql' end
+              then 'ok' else 'not yet — run 02-functions.sql again (it holds this since v80)' end
   union all
   -- 16. stage 4: Aadhaar last 4, the audit log, support access
   select 'Aadhaar last 4, audit log, support access (15-privacy.sql)',
@@ -124,11 +124,19 @@ checks as (
                    and exists (select 1 from pg_trigger where tgname = 'c_seal' and tgrelid = to_regclass('stay.properties'))
               then 'ok' else 'not yet — run 16-encryption.sql' end
   union all
-  -- 18. v79: the UPI details encrypted too
+  -- 18. v79: the UPI details encrypted too (since v80 in 16's one list)
   select 'UPI details encrypted too (17-upi.sql)',
-         case when to_regclass('stay.properties') is not null
+         case when position('upi_qr' in coalesce(pg_get_functiondef(to_regprocedure('stay.sealed_columns(text)')), '')) > 0
                    and exists (select 1 from information_schema.columns where table_schema = 'stay' and table_name = 'properties' and column_name = 'upi_qr_enc')
-              then 'ok' else 'not yet — run 17-upi.sql' end
+              then 'ok' else 'not yet — run 16-encryption.sql, then 17-upi.sql' end
+  union all
+  -- 19. v80: nobody runs a `stay` function by default; each script's grants by name
+  select 'no function open to everyone (02-functions.sql, v80)',
+         case when to_regprocedure('stay.no_public_execute()') is null then 'not yet — run 02-functions.sql'
+              when exists (select 1 from pg_proc p where p.pronamespace = 'stay'::regnamespace
+                             and exists (select 1 from aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a
+                                          where a.grantee = 0 or a.grantee = to_regrole('anon')))
+              then 'PROBLEM — run 02-functions.sql to 17-upi.sql again, in order' else 'ok' end
   union all
   -- 7. the old app's tables are still there and untouched by this phase
   select 'old table public.' || t, case when to_regclass('public.' || t) is not null then 'ok (unchanged)' else 'not found' end

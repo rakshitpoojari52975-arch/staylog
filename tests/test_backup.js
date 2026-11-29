@@ -290,7 +290,7 @@ console.log('\n— the reminder, and the sync it follows —');
      /const ORDER = \['properties', 'staff', 'loans', 'loan_repayments', 'expenses', 'bookings'\];/.test(cloud)); }
 { const N=await import(path.join(ROOT,'supabase/functions/notify/index.ts'));
   const OWNER='owner-1', NOW=Date.parse('2026-10-28T03:30:00Z');
-  const run=async(rows,prefs)=>{const tables={backups:rows,bookings:[],properties:[],sync_status:[],notification_prefs:prefs?[{owner_id:OWNER,prefs}]:[]};
+  const run=async(rows,prefs)=>{const tables={app_status:[{id:1,model:'public'}],backups:rows,bookings:[],properties:[],sync_status:[],notification_prefs:prefs?[{owner_id:OWNER,prefs}]:[]};
     const got=[];const fake=async(url,init={})=>{const u=new URL(url),t=u.pathname.replace('/rest/v1/','');
       if(u.host!=='p.supabase.co'){got.push(url);return new Response(null,{status:201});}
       if(t==='push_subscriptions')return new Response(JSON.stringify([{endpoint:'https://web.push.apple.com/x',owner_id:OWNER,p256dh:'BAbc',auth:'abc'}]));

@@ -426,3 +426,6 @@ select 'the app reads the model', case when exists (select 1 from information_sc
 union all
 select 'switched over', (select case when model = 'stay' then 'yes, since ' || switched_at::text else 'not yet (the app does it)' end
                          from public.app_status where id = 1);
+
+-- No function in `stay` may be executed by PUBLIC or anon (v80; see 02).
+do $np$ begin perform stay.no_public_execute(); end $np$;

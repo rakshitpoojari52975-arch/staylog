@@ -61,6 +61,7 @@ function world(stay, pub) {
       const S = h['Accept-Profile'] === 'stay' ? W.stay : W.pub;
       const t = u.pathname.replace('/rest/v1/', ''), q = [...u.searchParams];
       if (S === W.pub) W.touchedPublic.push(m + ' ' + t);
+      if (t === 'rpc/accounts_can_write') return res(200, JSON.parse(init.body).p_accounts.map(a => ({ account_id: a, can_write: true })));
       const T = S[t]; if (!T) return res(404, {});
       if (m === 'GET') {
         let rows = T.filter(r => match(r, q));
