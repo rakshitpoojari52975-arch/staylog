@@ -1204,10 +1204,8 @@
 
   window.addEventListener('online', () => { notify(); checkIn(true); });
   window.addEventListener('offline', notify);
-  window.addEventListener('focus', () => checkIn());
-  document.addEventListener('visibilitychange', () => {
-    if (!document.hidden) checkIn();
-  });
+  // Returning to the app (focus, the tab shown again) is handled in one place,
+  // app.js onReturn(), which calls checkIn() in the old model.
 
   window.StayLogCloud = {
     restoreSession, signIn, signOut, push, status, markDirty, checkIn, refreshModel,

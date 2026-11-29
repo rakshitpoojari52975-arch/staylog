@@ -54,6 +54,9 @@ kept outside it and was lost when the machine running them was reset.
     node tests/test_checkboxes.js     # v66: checkboxes show their tick
     node tests/test_move_app.js       # phase 3: Move to the new system — copy, compare, switch, another phone joins, rollback
     node tests/test_notify_stay.js    # phase 3: notify over `stay`
+    node tests/test_forms_sync.js     # v80: open forms survive a sync; status once per render; no phone re-pricing in the new model; one return handler
+    node tests/test_function_helpers.js   # v80: the helpers copied between Edge Functions are identical (sameText)
+    STAYLOG_PG="…" node tests/test_sql_rerun.js   # v80: re-running any stay/ script changes nothing; one definition each; nothing open to PUBLIC
     node tests/test_calendar.js       # v79: the Bookings calendar
     node tests/test_encryption_app.js # v78: encrypted columns in the app
     STAYLOG_PG="…" node tests/test_encryption_sql.js # v78: 16-encryption.sql

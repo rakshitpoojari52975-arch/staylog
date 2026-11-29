@@ -499,3 +499,6 @@ begin
     grant all on stay.plans, stay.platform_settings, stay.invoice_series, stay.trial_fingerprints to service_role;
   end if;
 end $g$;
+
+-- No function in `stay` may be executed by PUBLIC or anon (v80; see 02).
+do $np$ begin perform stay.no_public_execute(); end $np$;

@@ -127,6 +127,9 @@ console.log('\n— her page —');
 let m = J(asv(STAFF, `select public.staff_mark_today()`));
 ok('"I came in today": refused, "Paused by your employer\'s account"', m && m.ok === false && m.reason === 'paused' && /Paused by your employer/.test(m.message), m);
 ok('…and the page can ask (staff_paused)', asv(STAFF, `select public.staff_paused()`) === 't');
+m = J(asv(STAFF, `select public.staff_mark_today_at('p1')`));
+ok('marking at a property (public.staff_mark_today_at, defined here since v80): "paused" too', m && m.ok === false && m.reason === 'paused', m);
+ok('…which anon cannot call', /permission denied/.test(psql(DB, ['-c', `begin; set local role anon; select public.staff_mark_today_at('p1'); rollback;`]).err));
 ok('the underlying function, called directly, is refused by the guard', /Paused by your employer/.test(asv(STAFF, `select stay.staff_mark_today()`)));
 
 console.log('\n— paid: active until the period end, past due for 3 days —');

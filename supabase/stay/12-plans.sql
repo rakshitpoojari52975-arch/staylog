@@ -97,15 +97,8 @@ create trigger account_defaults before insert or update on stay.accounts for eac
 -- Properties over the plan's limit are read-only (rule B).
 alter table stay.properties add column if not exists paused boolean not null default false;
 
--- ── A fix found while building this stage ────────────────────────────────────
--- stay.is_owner() answered null (not false) for someone who is not a member
--- of the account at all, so a check written "if not stay.is_owner(...) then
--- refuse" let them through: stay.team() (08-team.sql) would show another
--- account's members and their emails to any signed-in login. It now answers
--- false. (Row-level security was never affected: a null there already means
--- "no".) The same fix is in 02-functions.sql for a fresh install.
-create or replace function stay.is_owner(p_account uuid) returns boolean
-language sql security definer set search_path = stay, pg_temp stable as $$ select coalesce(stay.role_in(p_account) = 'owner', false) $$;
+-- (v74 fixed stay.is_owner() to answer false, not null, for a non-member.
+-- Its one definition is in 02-functions.sql since v80.)
 
 -- ── The one rule ─────────────────────────────────────────────────────────────
 create or replace function stay.account_can_write(p_account uuid) returns boolean
@@ -267,16 +260,18 @@ begin
         end $w$$fn$, f, f);
     end if;
   end loop;
-  if to_regprocedure('stay.staff_mark_today_at(text)') is not null then
-    create or replace function public.staff_mark_today_at(p_property text) returns jsonb language plpgsql volatile as $w$
-    begin
-      if coalesce(stay.staff_paused(), false) then
-        return jsonb_build_object('ok', false, 'reason', 'paused', 'message', 'Paused by your employer''s account.');
-      end if;
-      return stay.staff_mark_today_at(p_property);
-    end $w$;
-  end if;
 end $her$;
+-- Marking at a property (07-staff.sql's stay.staff_mark_today_at), for her
+-- page. Its one definition (v80): 07 no longer makes a plain one.
+create or replace function public.staff_mark_today_at(p_property text) returns jsonb language plpgsql volatile as $w$
+begin
+  if coalesce(stay.staff_paused(), false) then
+    return jsonb_build_object('ok', false, 'reason', 'paused', 'message', 'Paused by your employer''s account.');
+  end if;
+  return stay.staff_mark_today_at(p_property);
+end $w$;
+revoke all on function public.staff_mark_today_at(text) from public, anon;
+grant execute on function public.staff_mark_today_at(text) to authenticated;
 
 -- ── What the app shows ───────────────────────────────────────────────────────
 create or replace function stay.account_state(p_account uuid) returns jsonb
@@ -475,3 +470,6 @@ do $v$ begin
     update public.app_status set min_version = greatest(min_version, 74) where id = 1 and model = 'stay';
   end if;
 end $v$;
+
+-- No function in `stay` may be executed by PUBLIC or anon (v80; see 02).
+do $np$ begin perform stay.no_public_execute(); end $np$;

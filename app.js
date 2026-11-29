@@ -6,7 +6,7 @@
 // ─── Build ────────────────────────────────────────────────────────────────────
 // Bump BOTH of these together. This date sat at 28 Sept through a dozen
 // releases and was read, reasonably, as proof the upload had not landed.
-const APP_VERSION='v79', APP_BUILT='28 Nov 2026';
+const APP_VERSION='v80', APP_BUILT='29 Nov 2026';
 // The CACHE_NAME of the sw.js released with this app.js. Every release bumps
 // APP_VERSION and CACHE_NAME together, so one is derived from the other rather
 // than being a fourth thing to forget; the tests fail if they ever disagree.
@@ -82,18 +82,23 @@ const lsDevice=()=>{try{return localStorage.getItem('staylog_device')||'';}catch
 // each permission as stay.can() decides, the properties a manager holds).
 // The old model, or before it is known: the owner. Row-level security is the
 // real limit; this only keeps hidden what would not work anyway.
-const myAccess=()=>stayActive()?(window.StayLogSync.status().me||null):null;
+// v80: through StayLogSync.access(), which is cheap. status() works out the
+// whole outbox, so a render asks it at most once (syncStatusOnce).
+let renderSeq=0;
+const syncStatusOnce=()=>{if(syncStatusOnce.seq!==renderSeq||!syncStatusOnce.v){syncStatusOnce.v=window.StayLogSync.status();syncStatusOnce.seq=renderSeq;}return syncStatusOnce.v;};
+const myAccess=()=>{if(!stayActive())return null;const a=window.StayLogSync.access();return (a&&a.me)||null;};
 const isOwner=()=>{const m=myAccess();return !m||m.role==='owner';};
 const can=perm=>{const m=myAccess();return !m||m.role==='owner'||!!(m.permissions&&m.permissions[perm]);};
 const stayDataKey=()=>{const m=window.StayLogSync.model();return `staylog_stay_data:${m.user}:${m.account}`;};
 function saveData(d){
   if(stayActive()){
-    idbSet(stayDataKey(),JSON.parse(JSON.stringify(d))).catch(()=>{});
+    // IndexedDB stores a structured clone of its own: no JSON copy needed.
+    idbSet(stayDataKey(),d).catch(()=>{});
     try{window.StayLogSync.save();}catch{}
     return;
   }
   try{localStorage.setItem(LS_KEY,JSON.stringify(d));}catch{}
-  idbSet(DATA_KEY,JSON.parse(JSON.stringify(d))).catch(()=>{});
+  idbSet(DATA_KEY,d).catch(()=>{});
   // The phone is written first and always; the cloud catches up afterwards.
   try{window.StayLogCloud&&window.StayLogCloud.markDirty(()=>state.data);}catch{}
 }
@@ -101,10 +106,45 @@ window.STAYLOG_GET_DATA=()=>state.data;
 // sync.js hands back what a sync brought (pulled rows, merges, imports).
 // Kept and shown; not sent again, and not re-priced here: in the new model
 // wages are priced on the server.
+//
+// v80: an add or edit form that is open is never redrawn by a sync (a redraw
+// rebuilt it from editItem and threw away what was half typed). The data is
+// taken in; the screen behind follows when the form closes (closing renders).
+// If the very record being edited changed, the form says so and offers to
+// reload it.
+const FORM_OF={addBooking:['bookings','booking'],addExpense:['expenses','expense'],addLoan:['loans','loan'],
+  addProp:['properties','property'],addStaff:['staff','staff member']};
+// Same content, whatever the key order; a field absent on one side and null on the other is the same.
+const canonOf=v=>JSON.stringify(v,(k,x)=>(x&&typeof x==='object'&&!Array.isArray(x))
+  ?Object.keys(x).sort().reduce((o,key)=>{if(x[key]!==null&&x[key]!==undefined)o[key]=x[key];return o;},{}):x);
+const sameRecord=(a,b)=>{if(!a||!b)return a===b;const strip=x=>{const{idProofImage,...r}=x;return r;};return canonOf(strip(a))===canonOf(strip(b));};
+function formChangedNote(kind,id){
+  const sheet=currentModal&&currentModal.firstChild;
+  if(!sheet||sheet.querySelector('[data-form-changed]'))return;
+  const [table,noun]=FORM_OF[kind];
+  const now=(state.data[table]||[]).find(x=>x.id===id);
+  const note=div({'data-form-changed':'1',role:'status',style:{background:'var(--gold-light)',border:'1px solid var(--gold)',
+    borderRadius:12,padding:'10px 12px',marginBottom:14,fontSize:13,lineHeight:1.45}},
+    div({style:{fontWeight:700,marginBottom:6}},now?`This ${noun} was changed on another device — reload it?`:`This ${noun} was removed on another device.`),
+    div({style:{fontSize:12,color:'var(--muted)',marginBottom:8}},now?'Reloading shows the saved version; what you typed here is not kept.':'Saving now would bring it back.'),
+    div({style:{display:'flex',gap:8}},
+      now?btn({className:'btn-primary btn-sm','data-form-reload':'1',onClick:()=>{const fresh=(state.data[table]||[]).find(x=>x.id===id);setState({editItem:fresh||null});}},'Reload'):null,
+      btn({className:'btn-ghost btn-sm','data-form-keep':'1',onClick:()=>note.remove()},now?'Keep what I typed':'OK')));
+  sheet.insertBefore(note,sheet.children[1]||null);
+}
 window.STAYLOG_REPLACE_DATA=d=>{
   if(!stayActive())return;
+  const before=state.data;
   state.data=normalizeData(d);
-  idbSet(stayDataKey(),JSON.parse(JSON.stringify(state.data))).catch(()=>{});
+  idbSet(stayDataKey(),state.data).catch(()=>{});
+  if(state.modal&&EDIT_MODALS.has(state.modal)&&currentModal&&currentModal.parentNode){
+    const it=state.editItem, f=FORM_OF[state.modal];
+    if(f&&it&&it.id){
+      const was=(before[f[0]]||[]).find(x=>x.id===it.id), now=(state.data[f[0]]||[]).find(x=>x.id===it.id);
+      if(was&&!sameRecord(was,now))formChangedNote(state.modal,it.id);
+    }
+    return;
+  }
   render();
 };
 window.STAYLOG_TODAY=()=>today();
@@ -1174,11 +1214,11 @@ function inboxDone(r){
   }
   // v69: a phone's own alerts. Its changes sent, or nothing left to look at, on this phone.
   if((m=/^stale:([^:]+):\d{4}-\d{2}-\d{2}$/.exec(k))&&stayActive()){
-    const st=window.StayLogSync.status();
+    const st=syncStatusOnce();
     return {done:m[1]!==lsDevice()||!st.outbox,label:'Cleared'};
   }
   if((m=/^conflict:([^:]+):/.exec(k))){
-    const st=stayActive()?window.StayLogSync.status():null;
+    const st=stayActive()?syncStatusOnce():null;
     return {done:!st||m[1]!==lsDevice()||!(st.conflicts||[]).length,label:'Cleared'};
   }
   if(/^stale:/.test(k))return {done:(Date.parse(cloudStatus().lastSync)||0)>at,label:'Cleared'};
@@ -1517,8 +1557,8 @@ function renderMenuModal(){
     // v71: the account's own settings, and (a platform admin only) new owners.
     stayActive()&&isOwner()?menuRow('building','Account settings','Business name, time zone, currency, who pays you directly',()=>setState({modal:'account'})):null,
     stayActive()&&isOwner()?menuRow('file-export','Export everything','All your data as files — always available',()=>setState({modal:'exportAll'})):null,
-    stayActive()&&window.StayLogSync.status().platformAdmin?menuRow('building-community','All accounts','Plans, trials and status — no guest data',()=>{adm.list=null;adm.err='';setState({modal:'admin'});}):null,
-    stayActive()&&window.StayLogSync.status().platformAdmin?menuRow('user-plus','Invite a new owner','A link for someone to open their own StayLog account',()=>setState({modal:'owners'})):null,
+    stayActive()&&window.StayLogSync.access().platformAdmin?menuRow('building-community','All accounts','Plans, trials and status — no guest data',()=>{adm.list=null;adm.err='';setState({modal:'admin'});}):null,
+    stayActive()&&window.StayLogSync.access().platformAdmin?menuRow('user-plus','Invite a new owner','A link for someone to open their own StayLog account',()=>setState({modal:'owners'})):null,
     // The only backup there is: encrypted on this phone (backup.js). There is no
     // plain export — a readable file would carry guest names, phone and ID numbers.
     isOwner()?menuRow('lock','Encrypted backup',bkSubtitle(),openBackupPanel):null,
@@ -4052,7 +4092,7 @@ function replaceWithBackup(fresh){
   idbSet('staylog_before_restore',JSON.parse(JSON.stringify(state.data))).catch(()=>{});
   const d=normalizeData(fresh);
   d.bookings.forEach(b=>{if(imgs[b.id])b.idProofImage=imgs[b.id];});
-  state.data=d;repriceWages(state.data);saveData(state.data);
+  state.data=d;if(!stayActive())repriceWages(state.data);saveData(state.data);
 }
 function bkSubtitle(){
   const b=bkStatus();
@@ -4749,7 +4789,7 @@ function renderDashboard(){
   // ── Her marks waiting for a rate (new model, v64): the server holds a mark
   // with no daily wage (or utensil rate) set and makes the line once it is.
   if(stayActive()){
-    const held=(window.StayLogSync.status().heldMarks||[]);
+    const held=(window.StayLogSync.heldMarks()||[]);
     const by={};
     held.forEach(m=>{(by[m.staff_id]=by[m.staff_id]||{attendance:0,utensils:0})[m.kind]++;});
     Object.entries(by).forEach(([sid,n])=>{
@@ -6688,6 +6728,7 @@ function recallProp(data){
   return v&&(v==='all'||(data.properties||[]).some(p=>p.id===v))?v:'all';
 }
 function render(){
+  renderSeq++;
   rememberProp();
   // A tab this login may not open (v65) is never left showing.
   if(!state._loading&&state.tab&&!tabAllowed(state.tab==='calendar'?'bookings':state.tab))state.tab='dashboard';
@@ -6769,10 +6810,15 @@ Promise.all([loadDataFromIDB(),loadAuth(),checkFaceId()]).then(([data,auth])=>{
   state.filterProp=recallProp(data);
   // Once at every start, so unpaid days made before checkout-day wages (or
   // while this phone was closed) are priced by the same rule as new ones.
-  if(repriceWages(state.data))saveData(state.data);
+  // Old model only: in the new model wages are priced on the server.
+  if(!stayActive()&&repriceWages(state.data))saveData(state.data);
   render();
   if(window.StayLogCloud){
+    // One listener for the cloud's changes: the panels, the retired strip,
+    // the privacy note, and the model to follow (a sign-in after the switch
+    // joins the new system then).
     window.StayLogCloud.onChange(st=>{
+      followModel();
       if(state.modal==='cloud'||state.modal==='menu')render();
       else if(st&&st.retired&&!state._retiredShown&&state.loggedIn){state._retiredShown=true;render();}
       // The first minimal sync says once what it took out of the cloud.
@@ -6795,8 +6841,6 @@ Promise.all([loadDataFromIDB(),loadAuth(),checkFaceId()]).then(([data,auth])=>{
         return window.StayLogCloud.checkIn&&window.StayLogCloud.checkIn(true);})
       .catch(()=>{});
     if(window.StayLogSync)window.StayLogSync.onChange(()=>{if(state.modal==='cloud'||state.modal==='menu')render();});
-    // A sign-in after the switch: join the new system then.
-    window.StayLogCloud.onChange(()=>{followModel();});
     // In the new model a good sync is followed by a backup, as before.
     if(window.StayLogSync&&window.StayLogBackup)window.StayLogSync.onSynced(()=>window.StayLogBackup.schedule(()=>state.data));
   }
@@ -6809,14 +6853,27 @@ window.addEventListener('hashchange',()=>takeOpen(location.hash));
 try{navigator.serviceWorker&&navigator.serviceWorker.addEventListener('message',e=>{
   if(e.data&&e.data.type==='open')try{takeOpen(new URL(e.data.url).hash);}catch(err){}
 });}catch(e){}
-// Coming back to the app is when an hourly update may have landed underneath it.
-document.addEventListener('visibilitychange',()=>{if(!document.hidden)setTimeout(checkSwMatch,SW_CHECK_DELAY);});
-// iOS can drop a subscription while the app sits in the background, and a
-// Home Screen app is usually resumed rather than reopened.
-let lastResub=0;
-document.addEventListener('visibilitychange',()=>{
-  if(document.hidden||Date.now()-lastResub<60000)return;
-  lastResub=Date.now(); resubscribeQuietly(); refreshInbox();
-});
+// ─── Coming back to the app (v80: the one place) ─────────────────────────────
+// Returning (the tab shown again, or the window focused; both fire together,
+// so once a second) is when:
+//   - the data may have changed elsewhere: sync (cloud.js and sync.js no
+//     longer listen for this themselves; they still sync on coming online);
+//   - an hourly update may have landed underneath the app: check the worker;
+//   - iOS may have dropped the push subscription while the Home Screen app
+//     sat in the background (it is usually resumed, not reopened), and the
+//     inbox may have news: at most once a minute.
+let lastReturn=0, lastResub=0;
+function onReturn(){
+  if(document.hidden)return;
+  const now=Date.now();
+  if(now-lastReturn<1000)return;
+  lastReturn=now;
+  try{if(stayActive())window.StayLogSync.sync();else if(window.StayLogCloud&&window.StayLogCloud.checkIn)window.StayLogCloud.checkIn();}catch(e){}
+  setTimeout(checkSwMatch,SW_CHECK_DELAY);
+  if(now-lastResub<60000)return;
+  lastResub=now; resubscribeQuietly(); refreshInbox();
+}
+document.addEventListener('visibilitychange',onReturn);
+window.addEventListener('focus',onReturn);
 // The app icon's number, from the last list loaded, as soon as the app opens.
 inboxBadge();

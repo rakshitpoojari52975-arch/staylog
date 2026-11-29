@@ -288,9 +288,12 @@ function db(env: Env, fetchImpl: Fetch) {
     base, key,
     stay: false,
     col: () => d.stay ? 'account_id' : 'owner_id',
+    // Which model is live. Fails closed (v80): if it cannot be read, nothing
+    // runs — guessing the old model would read and write the wrong tables.
     model: async () => {
-      const rows = await call('GET', 'app_status?id=eq.1&select=model', undefined, {}, '').catch(() => null);
-      d.stay = !!(Array.isArray(rows) && rows[0] && rows[0].model === 'stay');
+      const rows = await call('GET', 'app_status?id=eq.1&select=model', undefined, {}, '');
+      if (!Array.isArray(rows) || !rows[0] || !rows[0].model) throw new Error('public.app_status has no model');
+      d.stay = rows[0].model === 'stay';
     },
     get: (path: string) => call('GET', path),
     upsert: (table: string, rows: unknown[], onConflict: string) =>
@@ -305,17 +308,17 @@ function db(env: Env, fetchImpl: Fetch) {
   return d;
 }
 
-function sameSecret(a: string, b: string): boolean {
-  if (!a || !b || a.length !== b.length) return false;
-  let diff = 0;
-  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
-  return diff === 0;
+// Constant-time, as in billing (a copy; tests/test_function_helpers.js keeps them equal).
+export function sameText(a: string, b: string): boolean {
+  const x = new TextEncoder().encode(a), y = new TextEncoder().encode(b); let d = x.length ^ y.length;
+  for (let i = 0; i < Math.max(x.length, y.length); i++) d |= (x[i] || 0) ^ (y[i] || 0);
+  return d === 0;
 }
 
 async function whoIsAsking(req: Request, env: Env, fetchImpl: Fetch): Promise<{ all: true } | { owner: string } | null> {
   const secret = String(env.ICAL_CRON_SECRET || '');
   const given = req.headers.get('x-cron-secret') || '';
-  if (given) return sameSecret(given, secret) ? { all: true } : null;
+  if (given) return secret && sameText(given, secret) ? { all: true } : null;
   const token = (req.headers.get('authorization') || '').replace(/^Bearer\s+/i, '');
   if (!token) return null;
   const { base, key } = db(env, fetchImpl);
@@ -551,34 +554,31 @@ async function runStay(who: { all: true } | { owner: string }, d: ReturnType<typ
   }
   if (!accounts.length) return { ok: true, at: now, feeds: [], accounts: [] };
   // v74: an account that cannot be written (its trial or plan has ended) is
-  // skipped: Postgres would refuse its bookings anyway. Before 12-plans.sql
-  // there is no such function, and every account is read.
+  // skipped: Postgres would refuse its bookings anyway. One call for every
+  // account, so if it fails the run stops (v80: fails closed, logged).
   const skipped: { account: string; reason: string }[] = [];
-  try {
-    const rows: { account_id: string; can_write: boolean }[] = await d.rpc('accounts_can_write', { p_accounts: accounts }) || [];
-    const off = new Set(rows.filter(x => x.can_write === false).map(x => x.account_id));
-    for (const a of accounts.filter(x => off.has(x))) {
-      skipped.push({ account: a, reason: 'read_only' });
-      console.log(`ical-sync: account ${a} skipped — read-only (trial or plan ended)`);
-    }
-    accounts = accounts.filter(x => !off.has(x));
-  } catch { /* 12-plans.sql not run yet */ }
+  const rows: { account_id: string; can_write: boolean }[] = await d.rpc('accounts_can_write', { p_accounts: accounts }) || [];
+  const off = new Set(rows.filter(x => x.can_write === false).map(x => x.account_id));
+  for (const a of accounts.filter(x => off.has(x))) {
+    skipped.push({ account: a, reason: 'read_only' });
+    console.log(`ical-sync: account ${a} skipped — read-only (trial or plan ended)`);
+  }
+  accounts = accounts.filter(x => !off.has(x));
   if (!accounts.length) return { ok: true, at: now, feeds: [], accounts: [], skipped };
   // The run record per account (made if missing; the function alone writes it).
-  // Without it (09-calendar.sql not run yet) the import still runs, but
-  // nothing is announced (every stored event would look new) or held back.
-  const runs = await d.insertNew('ical_runs', accounts.map(a => ({ account_id: a })), 'account_id').then(() => true, () => false);
+  // v80: needed (09-calendar.sql); if it cannot be made, the run stops.
+  await d.insertNew('ical_runs', accounts.map(a => ({ account_id: a })), 'account_id');
   const throttled: { account: string; next_at: string }[] = [];
-  if ('owner' in who && runs) {
+  if ('owner' in who) {
     // Once in 5 minutes per account, claimed atomically: two taps at once
     // cannot both get through.
     const cutoff = new Date(started - MANUAL_EVERY_MS).toISOString();
     const free: string[] = [];
     for (const a of accounts) {
       const got = await d.patchRows(`ical_runs?account_id=eq.${a}&or=(last_manual_at.is.null,last_manual_at.lt.${cutoff})`,
-        { last_manual_at: now }).catch(() => null);
+        { last_manual_at: now });
       if (got && got.length) { free.push(a); continue; }
-      const row = (await d.get(`ical_runs?account_id=eq.${a}&select=last_manual_at`).catch(() => []) || [])[0];
+      const row = (await d.get(`ical_runs?account_id=eq.${a}&select=last_manual_at`) || [])[0];
       throttled.push({ account: a, next_at: new Date(Date.parse((row && row.last_manual_at) || now) + MANUAL_EVERY_MS).toISOString() });
     }
     accounts = free;
@@ -594,13 +594,19 @@ async function runStay(who: { all: true } | { owner: string }, d: ReturnType<typ
       last_ok_at: f.last_ok_at, last_fetched_at: f.last_fetched_at, owner_id: f.account_id }) as unknown as Feed);
   // Oldest read first; at most MAX_FEEDS_PER_ACCOUNT of one account in a run.
   all.sort((a, b) => String(a.last_fetched_at || '').localeCompare(String(b.last_fetched_at || '')) || a.id.localeCompare(b.id));
+  // v80: a failure here is that account's, logged, and it is not imported this time.
+  const failedAcct = new Map<string, string>();
   if (env.FINGERPRINT_PEPPER) {
     const byAcct: Record<string, Set<string>> = {};
     for (const f of all) { const l = f.platform === 'Airbnb' ? airbnbListing(f.url) : null; if (l) (byAcct[f.owner_id] ||= new Set()).add(l); }
     for (const [a, ls] of Object.entries(byAcct)) {
       try { await d.rpc('trial_fingerprint', { p_account: a, p_kind: 'airbnb_listing',
         p_hashes: await Promise.all([...ls].map(l => listingHash(env.FINGERPRINT_PEPPER as string, l))) }); }
-      catch { /* 13-billing.sql not run yet */ }
+      catch (err) {
+        const msg = withoutLinks((err as Error)?.message || String(err));
+        console.log(`ical-sync: account ${a} failed — listing check: ${msg}`);
+        failedAcct.set(a, 'The listing check failed — ' + msg);
+      }
     }
   }
   const per: Record<string, number> = {}, feeds: Feed[] = [], later: Feed[] = [];
@@ -612,16 +618,28 @@ async function runStay(who: { all: true } | { owner: string }, d: ReturnType<typ
     error: `more than ${MAX_FEEDS_PER_ACCOUNT} links in this account; read in turn` });
 
   const zones = new Map((await d.get(`accounts?id=${inList}&select=id,time_zone`) || []).map((a: { id: string; time_zone: string }) => [a.id, a.time_zone]));
-  const prev = new Map((await d.get(`ical_runs?account_id=${inList}&select=account_id,result`).catch(() => []) || [])
+  const prev = new Map((await d.get(`ical_runs?account_id=${inList}&select=account_id,result`) || [])
     .map((r: { account_id: string; result: unknown }) => [r.account_id, r.result || {}]));
   const results: Record<string, unknown>[] = [];
   for (const a of accounts) {
     // One account's trouble is its own: the others still import.
     let result: Record<string, unknown>;
-    try { result = await importAccount(a, dayIn(zones.get(a) as string, started), d, env, fetchImpl, now, prev.get(a) as Record<string, any>, runs); }
-    catch (err) { result = { at: now, error: 'The import could not finish — ' + withoutLinks((err as Error)?.message || String(err)),
-      feeds: ((prev.get(a) as Record<string, any>) || {}).feeds || {} }; }
-    if (runs) await d.patch(`ical_runs?account_id=eq.${a}`, { last_run_at: now, result, updated_at: now }).catch(() => {});
+    const keep = ((prev.get(a) as Record<string, any>) || {}).feeds || {};
+    if (failedAcct.has(a)) result = { at: now, error: failedAcct.get(a), feeds: keep };
+    else {
+      try { result = await importAccount(a, dayIn(zones.get(a) as string, started), d, env, fetchImpl, now, prev.get(a) as Record<string, any>); }
+      catch (err) {
+        const msg = withoutLinks((err as Error)?.message || String(err));
+        console.log(`ical-sync: account ${a} failed — ${msg}`);
+        result = { at: now, error: 'The import could not finish — ' + msg, feeds: keep };
+      }
+    }
+    try { await d.patch(`ical_runs?account_id=eq.${a}`, { last_run_at: now, result, updated_at: now }); }
+    catch (err) {
+      const msg = withoutLinks((err as Error)?.message || String(err));
+      console.log(`ical-sync: account ${a} — its run record could not be saved: ${msg}`);
+      result = { ...result, error: (result.error ? result.error + '; ' : '') + 'its run record could not be saved — ' + msg };
+    }
     results.push({ account: a, ...result });
   }
   return { ok: true, at: now, feeds: reports, accounts: results, ...(throttled.length ? { throttled } : {}), ...(skipped.length ? { skipped } : {}) };
@@ -637,8 +655,21 @@ export async function handle(req: Request, env: Env, fetchImpl: Fetch = fetch as
   if (!who) return json({ error: 'not allowed' }, 401);
   const clock = opts.clock || Date.now, deadline = opts.fetchDeadlineMs ?? FETCH_DEADLINE_MS;
   const d = db(env, fetchImpl);
-  await d.model();
-  if (d.stay) return json(await runStay(who, d, env, fetchImpl, clock, deadline));
+  // v80: fails closed. Whatever stops the run (the model unreadable, a call
+  // for every account) is logged and answered as an error; nothing is guessed.
+  try { await d.model(); } catch (err) {
+    const msg = withoutLinks((err as Error)?.message || String(err));
+    console.log(`ical-sync: stopped — which model is live could not be read: ${msg}`);
+    return json({ error: 'which model is live could not be read', detail: msg }, 503);
+  }
+  if (d.stay) {
+    try { return json(await runStay(who, d, env, fetchImpl, clock, deadline)); }
+    catch (err) {
+      const msg = withoutLinks((err as Error)?.message || String(err));
+      console.log(`ical-sync: run stopped — ${msg}`);
+      return json({ error: 'the run stopped', detail: msg }, 500);
+    }
+  }
 
   // Old model: events only; the phone makes the bookings.
   const filter = 'owner' in who ? `owner_id=eq.${who.owner}&` : '';

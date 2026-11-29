@@ -80,3 +80,6 @@ select p.name as "property",
        to_char(p.checkin_time, 'FMHH12:MI AM') || ' / ' || to_char(p.checkout_time, 'FMHH12:MI AM') as "times"
 from stay.properties p join stay.accounts a on a.id = p.account_id
 where a.migrated_from is not null and p.deleted_at is null;
+
+-- No function in `stay` may be executed by PUBLIC or anon (v80; see 02).
+do $np$ begin perform stay.no_public_execute(); end $np$;

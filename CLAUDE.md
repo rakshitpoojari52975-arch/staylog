@@ -201,8 +201,8 @@ Agreed decisions (his answers, 15 Nov 2026):
   push subscriptions, inbox and encrypted backups over `stay`.
 
 ### Phase 3 — v62 (moving in, the switch, the rollback)
-- **`supabase/stay/05-migrate.sql`** (after 04; run again after any re-run of
-  02, which resets function grants). `public.app_status` gains `model`
+- **`supabase/stay/05-migrate.sql`** (after 04; since v80 a re-run of 02 no
+  longer resets its grants). `public.app_status` gains `model`
   ('public' | 'stay'), `account_id`, `switched_at`; `stay.accounts` gains
   `migrated_from` (the old owner_id), `migrated_at`. Functions (only the old
   owner, only into the account moved from them): `migration_account`,
@@ -312,8 +312,9 @@ Agreed decisions (his answers, 15 Nov 2026):
   `accounts.owner_name` else an owner member's display name, her properties
   with check-in / check-out times — no guests, no money) and
   **`stay.staff_mark_today_at(property)`** (only one of hers; the line is
-  charged there). Public wrappers `public.staff_profile()`,
-  `public.staff_mark_today_at(text)` for her page. `check.sql` checks it.
+  charged there). Public wrapper `public.staff_profile()` for her page
+  (`public.staff_mark_today_at(text)` is defined once, in 12, since v80).
+  `check.sql` checks it.
 - **Edge Function `staff-login`** (Verify JWT off; uses the caller's token):
   `create` / `reset` / `disable` / `enable`, for an owner or a manager with
   manage_staff of that account only. A login is an Auth user
@@ -477,9 +478,11 @@ Rakshit's spec (21 Nov 2026, "Add a 7-day free trial and paid subscriptions
 - **`supabase/stay/17-upi.sql`** (after 16): `properties.upi_id / upi_payee /
   upi_qr` join `stay.sealed_columns` (`*_enc`, same key, trigger and
   `open_rows`); if encryption is already on, the stored UPI values are
-  encrypted by the script. `start_encryption` / `stop_encryption` now loop
-  over `sealed_columns` (`reseal_all`, `left_readable`), so a column added to
-  the list later is covered by both. `support_read` hides every `_enc`.
+  encrypted by the script. `start_encryption` / `stop_encryption` loop over
+  `sealed_columns` (`reseal_all`, `left_readable`), so a column added to the
+  list later is covered by both. `support_read` hides every `_enc`. Since
+  v80 the columns, the list and those functions are defined in 16 only; 17
+  keeps just the "already started: encrypt the stored UPI now" step.
   `sync.js` `SEALED.properties` has the three. `check.sql` checks it.
 - The property form's captions say, in the new model, that arrival
   instructions and payment details are stored encrypted with the property.
@@ -515,6 +518,78 @@ Rakshit's spec (21 Nov 2026, "Add a 7-day free trial and paid subscriptions
   last week clear of the tab bar. Managers see only their properties' rows
   (their data holds only those); staff never see the app.
 - `tests/test_calendar.js`.
+
+### v80 — clean-up, group 1 (fixes)
+Rakshit's clean-up request (29 Nov 2026): three PRs (v80 fixes, v81 dead
+code, v82 SQL folder and docs); nothing visible changes but what is listed.
+Phase 10 still waits.
+- **Wages are priced on the server in the new model, only there**: the
+  start-up `repriceWages` and the one after a restore run only when
+  `!stayActive()` (the one in `mutateData` already did).
+- **A sync never redraws an open form** (`STAYLOG_REPLACE_DATA`): while an
+  `EDIT_MODALS` form is open the new data is taken in and saved, but the form
+  is left as typed; closing it renders. If the record being edited changed
+  (`FORM_OF`, `sameRecord` — key order and null/absent ignored, ID photo
+  left out), the form says "This booking was changed on another device —
+  reload it?" (`data-form-changed`; **Reload** `data-form-reload` = the saved
+  version, **Keep what I typed** `data-form-keep`), or "…was removed on
+  another device". Once per form, however many syncs.
+- **`StayLogSync.access()`** — account, user, `me`, role, properties,
+  platform admin — cheap and kept until those change; `myAccess`, `can`,
+  `isOwner`, `tabAllowed` and the menu use it. `status()` works out the
+  whole outbox, so the app asks it at most once per render
+  (`syncStatusOnce`, by `renderSeq`). `StayLogSync.heldMarks()` for Home.
+  `model()` keeps its parse until the stored text changes.
+- `saveData` hands IndexedDB the object itself (it stores a structured clone).
+- **Coming back to the app, one place**: `onReturn()` in `app.js`
+  (visibilitychange to visible, and focus; both fire together, so once a
+  second) syncs (`StayLogSync.sync` / `StayLogCloud.checkIn`), checks the
+  worker, and at most once a minute re-subscribes push and refreshes the
+  inbox. `cloud.js` and `sync.js` no longer listen for focus or
+  visibilitychange (they still sync on coming online, and on their timers).
+  One `StayLogCloud.onChange` listener (panels, retired strip, privacy note,
+  `followModel`).
+- **Edge Functions fail closed.** `notify` and `ical-sync`: if
+  `public.app_status.model` cannot be read (an error, no row, no value) the
+  request answers 503 and does nothing — never "the old model". A call made
+  once for every account (`accounts_can_write`, ical-sync's `ical_runs`
+  insert and reads, notify's account list with the plan columns) failing
+  stops the run (500, logged); one account's own failure (its import, the
+  listing fingerprint, saving its run record, its reminders) fails that
+  account only, logged and in the answer. No "not run yet" fallbacks remain
+  for 09 / 12 / 13 / backups in the new model. Every secret is compared with
+  **`sameText`** (constant time, the same text in billing, notify and
+  ical-sync — `tests/test_function_helpers.js`), after checking the secret is
+  set (empty = empty would match).
+- **One SQL definition each, and re-running any script changes nothing**
+  (`tests/test_sql_rerun.js`: 01 → 17, twice, and each script again alone,
+  compared by function bodies, SECURITY DEFINER, grants, triggers, policies,
+  constraints, indexes, columns and their grants):
+  - `stay.is_owner` only in 02 (12's copy gone); `stay.staff_standing` (with
+    her paydays) moved from 14 into 02 — 14 is a note now;
+    `public.staff_mark_today_at` only in 12, made unconditionally (07's plain
+    one gone); `stay.support_read` only in 15, hiding the secrets and every
+    `_enc` column by name; `sealed_columns` (with UPI), the UPI `_enc`
+    columns, `reseal_all`, `left_readable`, `start_encryption`,
+    `stop_encryption` only in 16; 17 keeps only its UPI step.
+  - 02's grants touch only its own functions (`stay.core_functions()`, the
+    list; the test checks it against the file). They once went over every
+    function in `stay`, so a re-run of 02 stripped 11–17's grants.
+  - **No `stay` function is executable by PUBLIC or anon.** Postgres gives
+    PUBLIC execute on every new function and 03's per-schema "alter default
+    privileges" never took it away (a per-schema default cannot remove a
+    global one), so functions made after 02 were callable by any signed-in
+    login until 02 was run again (found by the test: helpers and trigger
+    functions — nothing that reads data). `stay.no_public_execute()` (02)
+    ends every script 02 → 17; `check.sql` has a row for it. Every new
+    script must end with it too.
+  - 03: the invites policies ("owner reads", "owner invites managers",
+    "owner withdraws") are made there now (a re-run brought back the wide
+    "owner" ALL policy that 08 had replaced); the signed-in role's table
+    grants are revoked only where Supabase's default ALL is still there
+    (TRUNCATE says so), so a re-run keeps later scripts' grants (13's GSTIN
+    column); service_role gets 01's tables and 02's functions by name (a
+    re-run gave it ALL on append-only tables and SQL-editor-only functions).
 
 ### Stage 4b — v78 (encrypted columns)
 - **`supabase/stay/16-encryption.sql`** (after 15). **Running it encrypts
@@ -653,8 +728,8 @@ Rakshit's spec (21 Nov 2026, "Add a 7-day free trial and paid subscriptions
   settled = handed over + to loans, paydays; undated lines counted apart and
   left out. The Revenue / Expenses totals stay by expense date. **CSV:** a
   **Paid On** column (blank for unpaid and undated).
-- **`supabase/stay/14-paid-on.sql`** (after 13; again after any re-run of
-  02): `stay.staff_standing()` gains `paydays` (last 6, newest first: date =
+- **`supabase/stay/14-paid-on.sql`** (after 13; since v80 the definition is
+  in 02, the only one, and 14 changes nothing): `stay.staff_standing()` gains `paydays` (last 6, newest first: date =
   `paid_on`, `days` = distinct work dates, `received`, `deducted`),
   `last_payout` by `paid_on` (`{date, amount, deducted}`; null when nothing
   paid has a payday) and `paid_undated`. `check.sql` checks it.
@@ -943,9 +1018,9 @@ Rakshit's spec (21 Nov 2026, "Add a 7-day free trial and paid subscriptions
   `status().icalLog` returns in the new model — before v68 the panel showed
   the old model's stale log). No row yet → the owner's phone imports as
   before; a manager's phone never imports (`S.me.role`).
-- **Pasted before 09 has run** (no `ical_runs` table): the function still
-  imports, but announces nothing (every stored event's `announced_at` is
-  empty and would look new) and does not throttle Import now.
+- **Needs 09** (`ical_runs`): since v80 the function fails closed — without
+  it the run stops, logged, and nothing is imported (it used to import and
+  announce nothing).
 - Events and bookings are read a page (1000) at a time.
 - The old model (`public`) is unchanged: events only, the phone imports, the
   fresh list goes to notify. Feeds are read in parallel there too.
@@ -1623,6 +1698,9 @@ also fetch from Supabase with `cache: 'no-store'` as a second layer.
     node tests/test_checkboxes.js        # v66: every checkbox keeps its tick — appearance, a tap ticks it, and it looks different ticked (pixels), light and dark
     node tests/test_move_app.js          # phase 3 in the app: Move to the new system — copy, compare (match / mismatch), switch, another phone joins, rollback
     node tests/test_notify_stay.js       # notify in the new model: by account, every owner, own devices/prefs/inbox, amounts + pays_directly_sources, marks, test push
+    node tests/test_forms_sync.js        # v80: a sync never redraws an open form (typed text kept; "changed on another device — reload it?", Reload / Keep, removed), the outbox worked out at most once per render, no re-pricing on the phone in the new model (start, restore), one return-to-app handler
+    node tests/test_function_helpers.js  # v80: sameText word for word in billing, notify and ical-sync; no other compare of a secret; an unset secret refused
+    STAYLOG_PG="…" node tests/test_sql_rerun.js      # v80: one definition per function; 01 → 17 twice and each script again alone change nothing (bodies, definer, grants, triggers, policies, columns, constraints); no function open to PUBLIC; check.sql ok
     node tests/test_calendar.js          # v79: List | Calendar remembered, fits 360/390/430 (7 columns, 16px gutters, no overflow), bars (half days, week wrap squared, turnover side by side, label, source colours, past faded, cancelled hidden, clash outlined), property rows, ‹ › / swipe / Today, the day card + opening a booking, clear of the tab bar, dark tokens
     node tests/test_encryption_app.js    # v78: pulled rows opened (no ciphertext on the phone, nothing sent back), changes through apply_change_open, "" clears, fallback before 16, one full re-read, calendar links opened
     STAYLOG_PG="…" node tests/test_encryption_sql.js # 16-encryption.sql: key made once, nothing until started, start refusals (word, Aadhaar left, old phones named; anyway), all stored values encrypted, who can open (owner/manager/feeds owner-only/server; not stranger/other account/staff), writes, "" clears, Aadhaar shortened then encrypted, support never sees them, stop and start again

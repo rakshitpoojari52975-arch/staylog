@@ -103,3 +103,6 @@ do $g$ begin
     grant execute on function stay.open_account(text, uuid, text, text, text, text, text) to service_role;
   end if;
 end $g$;
+
+-- No function in `stay` may be executed by PUBLIC or anon (v80; see 02).
+do $np$ begin perform stay.no_public_execute(); end $np$;

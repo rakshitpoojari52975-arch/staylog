@@ -21,18 +21,8 @@
 
 alter table stay.invites add column if not exists label text;
 
--- The owner's invites: read, add (managers only), withdraw (expires_at).
-drop policy if exists "owner" on stay.invites;
-drop policy if exists "owner reads" on stay.invites;
-drop policy if exists "owner invites managers" on stay.invites;
-drop policy if exists "owner withdraws" on stay.invites;
-create policy "owner reads" on stay.invites for select using (stay.is_owner(account_id));
-create policy "owner invites managers" on stay.invites for insert
-  with check (stay.is_owner(account_id) and role = 'manager' and used_by is null);
-create policy "owner withdraws" on stay.invites for update using (stay.is_owner(account_id)) with check (stay.is_owner(account_id));
-revoke all on stay.invites from anon, authenticated;
-grant select, insert on stay.invites to authenticated;
-grant update (expires_at) on stay.invites to authenticated;
+-- The owner's invites (read, add managers only, withdraw): their policies
+-- are made in 03-access.sql since v80, the one place.
 
 create or replace function stay.my_access(p_account uuid) returns jsonb
 language sql security definer set search_path = stay, pg_temp stable as $$
@@ -78,3 +68,6 @@ select 'the team (08-team.sql)' as "check",
        case when to_regprocedure('stay.team(uuid)') is not null and to_regprocedure('stay.my_access(uuid)') is not null
                  and exists (select 1 from pg_policies where schemaname = 'stay' and tablename = 'invites' and policyname = 'owner invites managers')
             then 'ok' else 'PROBLEM — run this script again' end as result;
+
+-- No function in `stay` may be executed by PUBLIC or anon (v80; see 02).
+do $np$ begin perform stay.no_public_execute(); end $np$;

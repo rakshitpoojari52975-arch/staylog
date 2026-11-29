@@ -636,7 +636,8 @@ language sql security definer set search_path = stay, pg_temp stable as $$
                            from m), false))
 $$;
 
--- (v76: 14-paid-on.sql redefines this with her paydays; run it after any re-run of this script)
+-- Her page's figures. v76 added her paydays (paydays, last_payout by paid_on,
+-- paid_undated); since v80 this is the one definition (it was in 14-paid-on.sql).
 create or replace function stay.staff_standing()
 returns jsonb language sql security definer set search_path = stay, pg_temp stable as $$
   with me as (select * from stay.my_login()),
@@ -684,8 +685,25 @@ returns jsonb language sql security definer set search_path = stay, pg_temp stab
       'paid',     coalesce((select sum(amount) from wages where paid), 0),
       'deducted', coalesce((select sum(loan_deduction) from wages where paid), 0)
     ),
-    'last_payout', (select jsonb_build_object('date', date, 'amount', amount)
-                    from wages where paid order by date desc limit 1),
+    -- v76: the last payday by the day it was paid (paid_on), its days and what
+    -- she received; null when no paid line has a payday recorded
+    'last_payout', (select jsonb_build_object('date', p.paid_on, 'amount', sum(p.amount),
+                                              'deducted', coalesce(sum(p.loan_deduction), 0))
+                    from wages p where p.paid and p.paid_on is not null
+                    group by p.paid_on order by p.paid_on desc limit 1),
+    -- v76: her last 6 paydays, newest first: the day paid, how many days it
+    -- covered (a wage and utensil cleaning on one date are one day), what she
+    -- received and what went to her loan
+    'paydays', coalesce((
+      select jsonb_agg(jsonb_build_object('date', g.paid_on, 'days', g.days, 'received', g.received, 'deducted', g.deducted)
+                       order by g.paid_on desc)
+      from (select p.paid_on, count(distinct p.date) as days, sum(p.amount) as received,
+                   coalesce(sum(p.loan_deduction), 0) as deducted
+            from wages p where p.paid and p.paid_on is not null
+            group by p.paid_on order by p.paid_on desc limit 6) g
+    ), '[]'::jsonb),
+    -- paid lines from before v64, when no payday was recorded (none invented)
+    'paid_undated', (select count(*) from wages where paid and paid_on is null),
     'loans', coalesce((
       select jsonb_agg(jsonb_build_object(
                'principal',    l.principal,
@@ -705,11 +723,49 @@ returns jsonb language sql security definer set search_path = stay, pg_temp stab
 $$;
 
 -- ── who may call what ────────────────────────────────────────────────────────
+-- The functions this script defines (tests/test_sql_rerun.js checks the list
+-- against the file). v80: the grants below touch only these. They once went
+-- over every function in `stay`, so re-running this script stripped the
+-- grants of the functions later scripts add.
+create or replace function stay.core_functions() returns text[] language sql immutable as $$
+  select array[
+    'stay.account_today(uuid)', 'stay.apply_change(text,jsonb,integer)', 'stay.attendance_id(text,date)',
+    'stay.attendance_undo_utensils()', 'stay.balance_due(stay.bookings)', 'stay.bookings_never_deleted()',
+    'stay.can(uuid,text)', 'stay.charge_to(uuid,text,text)', 'stay.create_account(text,text,text)',
+    'stay.financial_year(date)', 'stay.holds(uuid,text)', 'stay.importing()', 'stay.is_member(uuid)',
+    'stay.is_owner(uuid)', 'stay.is_platform_admin()', 'stay.issue_receipt(uuid,text)', 'stay.keep_an_owner()',
+    'stay.mark_state(uuid,text,text)', 'stay.my_login()', 'stay.on_mark()', 'stay.on_rate_inputs()',
+    'stay.pays_directly(uuid,text)', 'stay.pretty_day(date)', 'stay.process_mark(uuid,text,text)',
+    'stay.process_pending(uuid)', 'stay.receipt_prefix_of(uuid,text)', 'stay.reprice_wages(uuid)',
+    'stay.revenue(stay.bookings)', 'stay.role_in(uuid)', 'stay.round_off_of(stay.bookings)',
+    'stay.seed_receipt_series(uuid)', 'stay.staff_calendar()', 'stay.staff_mark_today()',
+    'stay.staff_mark_utensils_today()', 'stay.staff_standing()', 'stay.staff_unmark_today()',
+    'stay.staff_unmark_utensils_today()', 'stay.stamp_mark(uuid,text,text,text)', 'stay.touch()',
+    'stay.touch_simple()', 'stay.undo_mark(uuid,text,text)', 'stay.undo_window()',
+    'stay.utensil_mark_id(text,date)', 'stay.wage_for(uuid,text,date)']
+$$;
+
+-- Postgres lets anyone (PUBLIC) execute a new function, and a per-schema
+-- default privilege cannot take that away (03's "alter default privileges"
+-- never did). Every script ends by calling this: no function in `stay` may be
+-- executed by PUBLIC or anon; what a role may call is granted by name.
+create or replace function stay.no_public_execute() returns void language plpgsql as $$
+declare f text;
+begin
+  for f in select p.oid::regprocedure::text from pg_proc p
+            where p.pronamespace = 'stay'::regnamespace
+              and exists (select 1 from aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a
+                           where a.grantee = 0 or a.grantee = to_regrole('anon')) loop
+    execute format('revoke execute on function %s from public', f);
+    if to_regrole('anon') is not null then execute format('revoke execute on function %s from anon', f); end if;
+  end loop;
+end $$;
+
 do $grants$
 declare f text;
 begin
-  -- everything private by default
-  for f in select p.oid::regprocedure::text from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'stay' loop
+  -- this script's functions: private, then granted by name below
+  foreach f in array stay.core_functions() || array['stay.core_functions()', 'stay.no_public_execute()'] loop
     execute format('revoke all on function %s from public, anon, authenticated', f);
   end loop;
   -- what row-level security, the app and her page call
@@ -724,3 +780,6 @@ begin
     execute format('grant execute on function %s to authenticated', f);
   end loop;
 end $grants$;
+
+-- No function in `stay` may be executed by PUBLIC or anon (v80; see 02).
+do $np$ begin perform stay.no_public_execute(); end $np$;

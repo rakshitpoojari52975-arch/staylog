@@ -116,3 +116,6 @@ begin
     grant all on stay.legal_versions, stay.legal_acceptances to service_role;
   end if;
 end $g$;
+
+-- No function in `stay` may be executed by PUBLIC or anon (v80; see 02).
+do $np$ begin perform stay.no_public_execute(); end $np$;

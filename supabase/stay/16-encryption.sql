@@ -45,9 +45,16 @@ do $c$ begin
   end if;
 end $c$;
 
+-- v79 added the UPI details (upi_id, upi_payee, upi_qr). Since v80 this is
+-- the one list (17-upi.sql once redefined it): the trigger, opening,
+-- start and stop all work from it.
+alter table stay.properties add column if not exists upi_id_enc bytea;
+alter table stay.properties add column if not exists upi_payee_enc bytea;
+alter table stay.properties add column if not exists upi_qr_enc bytea;
+
 create or replace function stay.sealed_columns(p_table text) returns text[] language sql immutable as $$
   select case p_table
-    when 'properties' then array['wifi_password','bank_details','arrival_instructions']
+    when 'properties' then array['wifi_password','bank_details','arrival_instructions','upi_id','upi_payee','upi_qr']
     when 'bookings'   then array['id_proof_number']
     when 'ical_feeds' then array['url']
     else '{}'::text[] end
@@ -171,28 +178,8 @@ begin
   return r;
 end $$;
 
--- Support access never shows the encrypted values (or their ciphertext).
--- (15-privacy.sql's support_read, with the _enc columns hidden too.)
-create or replace function stay.support_read(p_account uuid, p_table text, p_limit integer default 50) returns jsonb
-language plpgsql security definer set search_path = stay, pg_temp volatile as $$
-declare rows jsonb; n integer;
-        hide text[] := array['wifi_password','bank_details','upi_id','upi_payee','upi_qr','signature',
-                             'wifi_password_enc','bank_details_enc','arrival_instructions_enc','id_proof_number_enc'];
-begin
-  if not stay.is_platform_admin() then raise exception 'Platform admins only' using errcode = '42501'; end if;
-  if (stay.live_support_grant(p_account)).id is null then
-    raise exception 'This account has not allowed support access (or it has ended)' using errcode = '42501';
-  end if;
-  if p_table not in ('properties','bookings','expenses','staff','loans','loan_repayments','attendance','utensil_marks') then
-    raise exception 'Not readable under support access';
-  end if;
-  execute format('select coalesce(jsonb_agg(x), ''[]''::jsonb) from (select to_jsonb(t) - $2 as x from stay.%I t
-                  where t.account_id = $1 order by t.updated_at desc limit $3) s', p_table)
-    into rows using p_account, hide, greatest(1, least(coalesce(p_limit, 50), 200));
-  n := jsonb_array_length(rows);
-  perform stay.audit(p_account, 'support_read', p_table, jsonb_build_object('rows', n));
-  return rows;
-end $$;
+-- Support access never shows the encrypted values or their ciphertext:
+-- 15-privacy.sql's support_read hides every _enc column.
 
 -- ── Starting, and the way back ───────────────────────────────────────────────
 -- What would be caught out: phones used in the last 14 days on an app older
@@ -214,9 +201,41 @@ language sql security definer set search_path = stay, pg_temp stable as $$
     'full_aadhaar_numbers', (select count(*) from stay.bookings b where stay.is_full_aadhaar(b.id_proof_type, b.id_proof_number)))
 $$;
 
+-- Every stored readable value written again (the trigger encrypts it, while
+-- sealing is on). Counts per table.
+create or replace function stay.reseal_all() returns jsonb
+language plpgsql security definer set search_path = stay, pg_temp volatile as $$
+declare t text; cols text[]; n integer; out jsonb := '{}'::jsonb;
+begin
+  perform set_config('stay.guard', 'off', true);
+  foreach t in array array['properties','bookings','ical_feeds'] loop
+    cols := stay.sealed_columns(t);
+    execute format('update stay.%I set %s where %s', t,
+      (select string_agg(format('%1$I = %1$I', c), ', ') from unnest(cols) c),
+      (select string_agg(format('%I is not null', c), ' or ') from unnest(cols) c));
+    get diagnostics n = row_count;
+    out := out || jsonb_build_object(t, n);
+  end loop;
+  perform set_config('stay.guard', 'on', true);
+  return out;
+end $$;
+
+-- Readable values still stored (0 once everything is encrypted).
+create or replace function stay.left_readable() returns integer
+language plpgsql security definer set search_path = stay, pg_temp stable as $$
+declare t text; n integer; total integer := 0;
+begin
+  foreach t in array array['properties','bookings','ical_feeds'] loop
+    execute format('select count(*) from stay.%I where %s', t,
+      (select string_agg(format('%I is not null', c), ' or ') from unnest(stay.sealed_columns(t)) c)) into n;
+    total := total + n;
+  end loop;
+  return total;
+end $$;
+
 create or replace function stay.start_encryption(p_confirm text) returns jsonb
 language plpgsql security definer set search_path = stay, pg_temp volatile as $$
-declare rd jsonb := stay.encryption_readiness(); n_p integer; n_b integer; n_f integer;
+declare rd jsonb := stay.encryption_readiness(); r jsonb;
 begin
   if p_confirm not in ('start', 'start anyway') then
     raise exception 'Check first with select stay.encryption_readiness(); then select stay.start_encryption(''start'');';
@@ -231,49 +250,32 @@ begin
        from jsonb_array_elements(rd -> 'old_phones') x);
   end if;
   update stay.encryption_state set sealing = true, started_at = coalesce(started_at, now()), stopped_at = null where id = 1;
-  -- every app older than v78 stops syncing (v77 knows to stop)
   if exists (select 1 from information_schema.columns
              where table_schema = 'public' and table_name = 'app_status' and column_name = 'model') then
     update public.app_status set min_version = greatest(min_version, 78) where id = 1 and model = 'stay';
   end if;
-  -- what is already stored: written again, so the trigger encrypts it
-  perform set_config('stay.guard', 'off', true);
-  update stay.properties set wifi_password = wifi_password, bank_details = bank_details, arrival_instructions = arrival_instructions
-   where wifi_password is not null or bank_details is not null or arrival_instructions is not null;
-  get diagnostics n_p = row_count;
-  update stay.bookings set id_proof_number = id_proof_number where id_proof_number is not null;
-  get diagnostics n_b = row_count;
-  update stay.ical_feeds set url = url where url is not null;
-  get diagnostics n_f = row_count;
-  perform set_config('stay.guard', 'on', true);
+  r := stay.reseal_all();
   insert into stay.audit_log (account_id, actor, actor_kind, action, detail)
-  values (null, auth.uid(), 'system', 'encryption_started', jsonb_build_object('properties', n_p, 'bookings', n_b, 'calendar_links', n_f));
-  return jsonb_build_object('properties', n_p, 'bookings', n_b, 'calendar_links', n_f,
-    'left_readable', (select count(*) from stay.properties where wifi_password is not null or bank_details is not null or arrival_instructions is not null)
-                   + (select count(*) from stay.bookings where id_proof_number is not null)
-                   + (select count(*) from stay.ical_feeds where url is not null));
+  values (null, auth.uid(), 'system', 'encryption_started', jsonb_build_object('properties', r -> 'properties',
+    'bookings', r -> 'bookings', 'calendar_links', r -> 'ical_feeds'));
+  return jsonb_build_object('properties', r -> 'properties', 'bookings', r -> 'bookings', 'calendar_links', r -> 'ical_feeds',
+    'left_readable', stay.left_readable());
 end $$;
 
--- The way back: every value readable again, the trigger off. min_version
--- stays (v78 reads either way).
 create or replace function stay.stop_encryption(p_confirm text) returns jsonb
 language plpgsql security definer set search_path = stay, pg_temp volatile as $$
-declare n integer := 0; m integer;
+declare t text; cols text[]; n integer := 0; m integer;
 begin
   if p_confirm is distinct from 'decrypt everything' then raise exception 'Run select stay.stop_encryption(''decrypt everything'');'; end if;
   update stay.encryption_state set sealing = false, stopped_at = now() where id = 1;
   perform set_config('stay.guard', 'off', true);
-  update stay.properties set wifi_password = coalesce(wifi_password, stay.unseal_text(wifi_password_enc)),
-         bank_details = coalesce(bank_details, stay.unseal_text(bank_details_enc)),
-         arrival_instructions = coalesce(arrival_instructions, stay.unseal_text(arrival_instructions_enc)),
-         wifi_password_enc = null, bank_details_enc = null, arrival_instructions_enc = null
-   where wifi_password_enc is not null or bank_details_enc is not null or arrival_instructions_enc is not null;
-  get diagnostics m = row_count; n := n + m;
-  update stay.bookings set id_proof_number = coalesce(id_proof_number, stay.unseal_text(id_proof_number_enc)), id_proof_number_enc = null
-   where id_proof_number_enc is not null;
-  get diagnostics m = row_count; n := n + m;
-  update stay.ical_feeds set url = coalesce(url, stay.unseal_text(url_enc)), url_enc = null where url_enc is not null;
-  get diagnostics m = row_count; n := n + m;
+  foreach t in array array['properties','bookings','ical_feeds'] loop
+    cols := stay.sealed_columns(t);
+    execute format('update stay.%I set %s where %s', t,
+      (select string_agg(format('%1$I = coalesce(%1$I, stay.unseal_text(%2$I)), %2$I = null', c, c || '_enc'), ', ') from unnest(cols) c),
+      (select string_agg(format('%I is not null', c || '_enc'), ' or ') from unnest(cols) c));
+    get diagnostics m = row_count; n := n + m;
+  end loop;
   perform set_config('stay.guard', 'on', true);
   insert into stay.audit_log (account_id, actor, actor_kind, action, detail)
   values (null, auth.uid(), 'system', 'encryption_stopped', jsonb_build_object('rows', n));
@@ -285,15 +287,17 @@ do $g$
 declare f text;
 begin
   foreach f in array array['stay.data_key()','stay.seal_text(text)','stay.unseal_text(bytea)','stay.encryption_readiness()',
-                           'stay.start_encryption(text)','stay.stop_encryption(text)'] loop
+                           'stay.start_encryption(text)','stay.stop_encryption(text)','stay.reseal_all()','stay.left_readable()'] loop
     execute format('revoke all on function %s from public, anon, authenticated', f);
   end loop;
   foreach f in array array['stay.open_rows(text,jsonb)','stay.apply_change_open(text,jsonb,integer)'] loop
     execute format('revoke all on function %s from public, anon', f);
     execute format('grant execute on function %s to authenticated', f);
   end loop;
-  -- 15's grants for support_read stay (create or replace keeps them)
   if exists (select 1 from pg_roles where rolname = 'service_role') then
     grant execute on function stay.open_rows(text,jsonb) to service_role;
   end if;
 end $g$;
+
+-- No function in `stay` may be executed by PUBLIC or anon (v80; see 02).
+do $np$ begin perform stay.no_public_execute(); end $np$;
