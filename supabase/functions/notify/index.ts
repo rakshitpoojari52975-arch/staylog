@@ -137,17 +137,23 @@ export async function sendPush(sub: Sub, push: Push, env: Env, fetchImpl: Fetch,
 function db(env: Env, fetchImpl: Fetch) {
   const base = String(env.SUPABASE_URL || '').replace(/\/+$/, '');
   const key = String(env.SUPABASE_SERVICE_ROLE_KEY || '');
+  // A legacy service_role key is a JWT and goes in Authorization too; a new
+  // sb_secret_ key is accepted as apikey alone.
   const headers: Record<string, string> = { apikey: key, 'Content-Type': 'application/json' };
   if (key.startsWith('eyJ')) headers.Authorization = `Bearer ${key}`;
-  // In the new model every table is in `stay` (PostgREST's profile headers).
+  // Old model or new (v62): public.app_status.model says which. In the new
+  // one every table is in `stay` (PostgREST's profile headers).
   const call = async (method: string, path: string, body?: unknown, extra: Record<string, string> = {}, schema?: string) => {
     const sch = schema !== undefined ? schema : (d.stay ? 'stay' : '');
     const prof: Record<string, string> = sch ? { 'Accept-Profile': sch, 'Content-Profile': sch } : {};
     const res = await fetchImpl(`${base}/rest/v1/${path}`, {
-      method, headers: { ...headers, ...prof, ...extra }, body: body === undefined ? undefined : JSON.stringify(body) });
+      method, headers: { ...headers, ...prof, ...extra }, body: body === undefined ? undefined : JSON.stringify(body),
+    });
     if (!res.ok) throw new Error(`${method} ${path.split('?')[0]}: HTTP ${res.status} ${await res.text().catch(() => '')}`.trim());
-    const t = await res.text(); return t ? JSON.parse(t) : null;
+    const t = await res.text();
+    return t ? JSON.parse(t) : null;
   };
+
   // Whose rows: owner_id (old) or account_id (new). A target is one person's
   // devices, choices and inbox within one tenant; in the old model both are
   // the owner.
@@ -157,7 +163,6 @@ function db(env: Env, fetchImpl: Fetch) {
   const d = {
     base, key,
     stay: false,                         // the new model (public.app_status.model = 'stay')
-    legacy: false,                       // push_log without the inbox columns (inbox.sql not run)
     get: (p: string) => call('GET', p),
     del: (p: string) => call('DELETE', p),
     patch: (p: string, body: unknown) => call('PATCH', p, body, { Prefer: 'return=minimal' }),
@@ -193,38 +198,27 @@ function db(env: Env, fetchImpl: Fetch) {
       if (d.stay) entry.property_id = push.property ?? null;
       const id = d.stay ? { account_id: owner.tenant, recipient: owner.user } : { owner_id: owner.tenant };
       const conflict = d.stay ? 'account_id,recipient,key' : 'owner_id,key';
-      if (!d.legacy || d.stay) {
-        try {
-          const rows = await call('POST', `push_log?on_conflict=${conflict}`,
-            [{ ...id, key: k, ...entry, sent_at: at, delivered: false, claimed_at: at }],
-            { Prefer: 'resolution=ignore-duplicates,return=representation' });
-          if (Array.isArray(rows) && rows.length) return 'new';
-          const stale = new Date(nowMs - 10 * 60e3).toISOString();
-          for (const held of ['claimed_at=is.null', `claimed_at=lt.${stale}`]) {
-            const got = await call('PATCH', `${log(owner, k)}&delivered=eq.false&${held}`, { ...entry, claimed_at: at },
-              { Prefer: 'return=representation' });
-            if (Array.isArray(got) && got.length) return 'retry';
-          }
-          return false;
-        } catch (e) {
-          if (d.stay || !/column|PGRST204|42703|schema cache/i.test(String((e as Error).message))) throw e;
-          d.legacy = true;                 // before inbox.sql: claim by key alone, as it used to
-        }
-      }
-      const rows = await call('POST', 'push_log?on_conflict=owner_id,key', [{ owner_id: owner.tenant, key: k }],
+      // (v81: the claim by key alone, for a database before inbox.sql, is gone.)
+      const rows = await call('POST', `push_log?on_conflict=${conflict}`,
+        [{ ...id, key: k, ...entry, sent_at: at, delivered: false, claimed_at: at }],
         { Prefer: 'resolution=ignore-duplicates,return=representation' });
-      return Array.isArray(rows) && rows.length > 0 ? 'new' : false;
+      if (Array.isArray(rows) && rows.length) return 'new';
+      const stale = new Date(nowMs - 10 * 60e3).toISOString();
+      for (const held of ['claimed_at=is.null', `claimed_at=lt.${stale}`]) {
+        const got = await call('PATCH', `${log(owner, k)}&delivered=eq.false&${held}`, { ...entry, claimed_at: at },
+          { Prefer: 'return=representation' });
+        if (Array.isArray(got) && got.length) return 'retry';
+      }
+      return false;
     },
     // What happened, kept: delivered or not. The claim is let go either way.
     record: async (owner: Target, k: string, delivered: boolean, nowMs: number) => {
-      if (d.legacy) { if (!delivered) await call('DELETE', log(owner, k)).catch(() => {}); return; }
       await call('PATCH', log(owner, k), delivered
         ? { delivered: true, claimed_at: null, sent_at: new Date(nowMs).toISOString() }
         : { delivered: false, claimed_at: null }).catch(() => {});
     },
     // The inbox's unread count (last 30 days): the number on the app icon.
     unread: async (owner: Target, nowMs: number): Promise<number | undefined> => {
-      if (d.legacy && !d.stay) return undefined;
       const since = new Date(nowMs - INBOX_DAYS * 86400e3).toISOString();
       const rows = await call('GET', `push_log?${who(owner)}&read_at=is.null&sent_at=gte.${since}&select=key`).catch(() => null);
       return Array.isArray(rows) ? rows.length : undefined;
@@ -307,19 +301,15 @@ export async function dailyPushes(owner: string, d: ReturnType<typeof db>, nowMs
   // The day before check-out only — never on the day itself — and only with
   // money actually owed. The phone mirrors balance_due, by its own rule and
   // only for guests who pay us (Direct, Booking.com); it is empty for every
-  // other platform. A database from before minimal-cloud.sql has no
-  // balance_due yet: then, and only then, the old amounts are used.
-  // In the new model the amounts themselves are there; who pays the house is
-  // the account's own list.
+  // other platform (old model). In the new model the amounts themselves are
+  // there; who pays the house is the account's own list.
   const leavingQ = `bookings?${T}&deleted_at=is.null&status=neq.cancelled&check_out=eq.${tomorrow}&select=`;
   let paysUs = PAYS_US;
   if (d.stay) {
     const acct = (await d.get(`accounts?id=eq.${owner}&select=pays_directly_sources`) || [])[0];
     if (acct && Array.isArray(acct.pays_directly_sources)) paysUs = new Set(acct.pays_directly_sources);
   }
-  const leaving = await (d.stay ? d.get(leavingQ + cols + ',source,total_amount,paid,round_off') : d.get(leavingQ + cols + ',balance_due')
-    .catch(() => d.get(leavingQ + cols + ',source,total_amount,paid,round_off').catch(() => d.get(leavingQ + cols + ',source,total_amount,paid'))))
-    || [];
+  const leaving = await d.get(leavingQ + cols + (d.stay ? ',source,total_amount,paid,round_off' : ',balance_due')) || [];
   for (const b of leaving) {
     const due = 'balance_due' in b
       ? (b.balance_due == null ? 0 : Number(b.balance_due))
@@ -415,13 +405,12 @@ export function stayDates(ci: string, co: string) {
   return `${from} → ${fmtDay(co)}`;
 }
 // The import's own booking id for an event (as cloud.js and ical-sync make it).
-function fnv(str: string, seed: number) {
+export function fnv(str, seed) {
   let h = seed >>> 0;
   for (let i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 16777619) >>> 0; }
   return h.toString(16).padStart(8, '0');
 }
-export const icalBookingId = (e: { feed_id: string; uid: string }) =>
-  'ics_' + fnv(e.feed_id + '|' + e.uid, 2166136261) + fnv(e.uid + '|' + e.feed_id, 33554467);
+export const icalBookingId = e => 'ics_' + fnv(e.feed_id + '|' + e.uid, 2166136261) + fnv(e.uid + '|' + e.feed_id, 33554467);
 
 // New model (v68): ical-sync makes the bookings itself and names the events
 // whose booking it made, with their account. Each is re-read here; a stay is
@@ -588,12 +577,22 @@ export async function accountDaily(a: Account, d: ReturnType<typeof db>, nowMs: 
   return out;
 }
 
-// At most `limit` at once.
-async function inPool<T>(items: T[], limit: number, work: (x: T) => Promise<void>) {
+// At most `limit` at once, in the order given; nothing new is started once
+// the deadline has passed (those come back undefined).
+export async function inPool<T, R>(items: T[], limit: number, deadlineAt: number, clock: () => number,
+  work: (item: T, msLeft: number) => Promise<R>): Promise<(R | undefined)[]> {
+  const out: (R | undefined)[] = new Array(items.length).fill(undefined);
   let next = 0;
-  await Promise.all(Array.from({ length: Math.max(1, Math.min(limit, items.length)) }, async () => {
-    while (next < items.length) await work(items[next++]);
-  }));
+  const lane = async () => {
+    while (next < items.length) {
+      const left = deadlineAt - clock();
+      if (left <= 0) return;
+      const i = next++;
+      out[i] = await work(items[i], left);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.max(1, Math.min(limit, items.length)) }, lane));
+  return out;
 }
 async function allAccounts(d: ReturnType<typeof db>): Promise<Account[]> {
   const out: Account[] = [];
@@ -659,7 +658,7 @@ export async function handle(req: Request, env: Env, fetchImpl: Fetch = fetch as
       for (const x of skipped) console.log(`notify: account ${x.account} skipped — read-only (trial or plan ended)`);
       due = due.filter(a => !ro.has(a.id));
       const report: unknown[] = [], failed: { account: string; error: string }[] = [];
-      await inPool(due, POOL, async a => {
+      await inPool(due, POOL, Infinity, () => nowMs, async a => {
         try {
           for (const item of await accountDaily(a, d, nowMs)) report.push(...await toAll(a.id, item.key, item.alert, item.push, item.need));
         } catch (e) {

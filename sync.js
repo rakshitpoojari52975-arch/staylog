@@ -1,4 +1,4 @@
-/* StayLog — the new sync engine (revamp phase 2). DORMANT until switch-over.
+/* StayLog — the sync engine of the new model (the `stay` schema; v61, live since the switch-over).
  *
  * Supabase becomes the source of truth (schema `stay`). Each device keeps a
  * local copy for speed and offline use, and syncs row by row:
@@ -22,9 +22,10 @@
  * Local state (bases, cursors, conflicts) lives in IndexedDB `staylog_stay`,
  * one record per (user, account); the old app's keys are never touched here.
  *
- * Active only when localStorage `staylog_model` says {mode:'stay', user,
- * account} — set by the switch-over (phase 3). Until then nothing here runs,
- * and cloud.js syncs exactly as before.
+ * Active when localStorage `staylog_model` says {mode:'stay', user, account}
+ * — set when the phone follows public.app_status.model = 'stay' (the
+ * switch-over, or a new phone signing in). Otherwise nothing here runs and
+ * cloud.js syncs the old way (the rollback).
  */
 (function () {
   'use strict';
@@ -587,14 +588,7 @@
     }
     S.stamps = left;
   }
-  const localToday = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
-
-  function deviceId() {
-    try { let d = localStorage.getItem('staylog_device'); if (!d) { d = crypto.randomUUID(); localStorage.setItem('staylog_device', d); } return d; }
-    catch { return 'unknown'; }
-  }
-  const deviceLabel = () => { const ua = navigator.userAgent || '';
-    return /iPhone/.test(ua) ? 'iPhone' : /iPad/.test(ua) ? 'iPad' : /Android/.test(ua) ? 'Android phone' : 'this browser'; };
+  const { localToday, deviceId, deviceLabel } = window.StayLogUtil;
 
   // ── One sync: pull, import, push, hand the result back to the app ─────────
   // The sync works on a copy. A row typed on the phone while it ran wins over
@@ -803,7 +797,7 @@
     async invite({ label, propertyIds, permissions }) {
       const m = model(); if (!m) throw new Error('Not switched over yet');
       const bytes = crypto.getRandomValues(new Uint8Array(18));
-      const code = btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+      const code = window.StayLogUtil.b64url(bytes);
       const db = await stay();
       const { error } = await db.from('invites').insert({ code, account_id: m.account, role: 'manager', label: label || null,
         property_ids: propertyIds || [], permissions: permissions || {}, created_by: m.user });
@@ -865,7 +859,7 @@
     async platformInvite(label) {
       const m = model(); if (!m) throw new Error('Not switched over yet');
       const bytes = crypto.getRandomValues(new Uint8Array(18));
-      const code = btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+      const code = window.StayLogUtil.b64url(bytes);
       const db = await stay();
       const { error } = await db.from('platform_invites').insert({ code, label: label || null, created_by: m.user });
       if (error) throw new Error(error.message || String(error));

@@ -21,6 +21,7 @@ function phonePlanIcal() {
     navigator: { onLine: true, userAgent: '' }, addEventListener() {}, document: { addEventListener() {}, visibilityState: 'visible' },
     location: { href: 'http://x/', hostname: 'x' } };
   ctx.window = ctx; vm.createContext(ctx);
+  vm.runInContext(fs.readFileSync(path.resolve(__dirname, '../util.js'), 'utf8'), ctx);   // v81: loaded first, as in index.html
   vm.runInContext(fs.readFileSync(path.resolve(__dirname, '../cloud.js'), 'utf8'), ctx);
   return { plan: ctx.StayLogCloud._planIcal, id: ctx.StayLogCloud._icalBookingId };
 }

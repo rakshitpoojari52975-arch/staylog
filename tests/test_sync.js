@@ -163,6 +163,7 @@ function Device(S, name, opts) {
   win.STAYLOG_APP_VERSION = '61';
   win.StayLogCloud = { status: () => ({ signedIn: d.signedIn, userId: 'u1' }), client: async () => client(S, name),
     _planIcal: opts.planIcal };
+  vm.runInContext(fs.readFileSync(path.join(ROOT, 'util.js'), 'utf8'), ctx);   // v81: loaded first, as in index.html
   vm.runInContext(fs.readFileSync(path.join(ROOT, 'sync.js'), 'utf8'), ctx);
   d.ctx = ctx; d.ls = ls; d.idb = idbStore;
   d.sync = win.StayLogSync;
@@ -400,7 +401,7 @@ const booking = (id, extra) => ({ id, propertyId: 'p1', guestName: 'Asha Rao', p
     cctx.window.addEventListener = () => {}; cctx.window.StayLogCloudConfig = {};
     vm.createContext(cctx); Object.assign(cctx.window, cctx);
     let planIcal = null;
-    try { vm.runInContext(cloudSrc, cctx); planIcal = cctx.window.StayLogCloud._planIcal; } catch (e) { console.log('   (cloud.js did not load: ' + e.message + ')'); }
+    try { vm.runInContext(fs.readFileSync(path.join(ROOT, 'util.js'), 'utf8'), cctx); vm.runInContext(cloudSrc, cctx); planIcal = cctx.window.StayLogCloud._planIcal; } catch (e) { console.log('   (cloud.js did not load: ' + e.message + ')'); }
     ok('planIcal from cloud.js', typeof planIcal === 'function');
     const S = Server();
     const a = Device(S, 'A', { data: { properties: [prop], bookings: [], expenses: [], staff: [], loans: [] }, planIcal }); a.on();

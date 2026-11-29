@@ -133,7 +133,8 @@ const STUB = (o) => `(function(){window.__calls=[];window.__tries=[];
     ({ page } = await open({ session: 'u-ravi', standing: null, profile: null }, ctx));
     const t = await page.locator('body').innerText();
     ok('another login on the same phone never sees her wages', !/₹1,500|₹4,000|Lakshmi/.test(t), t.slice(0, 300));
-    ok('the old shared copy is gone', await page.evaluate(() => localStorage.getItem('rv_staff_cache')) === null);
+    ok('the old shared copy (rv_staff_cache, cleared on every phone since v64) is never read', !/\bold\b/.test(t)
+      && !/rv_staff_cache/.test(require('fs').readFileSync(require('path').join(__dirname, '..', 'staff.js'), 'utf8')));
     await ctx.close(); }
 
   console.log('\n— an older database —');
