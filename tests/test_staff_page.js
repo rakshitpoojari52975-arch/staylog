@@ -67,7 +67,7 @@ const STUB = (o) => `(function(){window.__calls=[];window.__tries=[];
   console.log('\n— nothing written in the page —');
   { const src = fs.readFileSync(path.join(ROOT, 'staff.js'), 'utf8') + fs.readFileSync(path.join(ROOT, 'staff.html'), 'utf8');
     ok('no business, owner or staff name in staff.js / staff.html', !/Raaya|Rakshit|Laxmi|Lakshmi/.test(src), (src.match(/Raaya|Rakshit|Laxmi|Lakshmi/g) || []));
-    ok('the page version moved', /PAGE_VERSION = 'v15/.test(src)); }
+    ok('the page version moved', /PAGE_VERSION = 'v16/.test(src)); }
 
   console.log('\n— signing in —');
   { const { ctx, page, errs } = await open();
