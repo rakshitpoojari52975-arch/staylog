@@ -1,3 +1,20 @@
+-- ═════════════════════════════════════════════════════════════════════════════
+-- DO NOT RUN — superseded on 11 Oct 2026 by attendance.sql (then supabase/stay/02-functions.sql, 15 Nov 2026).
+-- Kept for the record, and for the tests that rebuild an old database.
+-- It refuses to run once StayLog is on the new system.
+-- ═════════════════════════════════════════════════════════════════════════════
+do $guard$ begin
+  -- Refuses once StayLog has moved to the new system (public.app_status.model
+  -- = 'stay'): it would put old definitions back over the live ones.
+  -- (read dynamically: a database before app_status has no such table)
+  if to_regclass('public.app_status') is not null
+     and exists (select 1 from information_schema.columns
+                  where table_schema = 'public' and table_name = 'app_status' and column_name = 'model')
+     and (xpath('/row/n/text()', query_to_xml('select count(*) as n from public.app_status where model = ''stay''', false, true, '')))[1]::text <> '0' then
+    raise exception 'Do not run this script: StayLog has moved to the new system (supabase/stay). See supabase/README.md.';
+  end if;
+end $guard$;
+
 -- StayLog · function update
 --
 -- Run this whole file in the Supabase SQL editor. It replaces two functions

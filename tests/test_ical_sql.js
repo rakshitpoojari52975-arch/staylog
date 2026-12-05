@@ -10,7 +10,7 @@
 const {execFileSync}=require('child_process');
 const path=require('path');
 const SQL=path.resolve(__dirname,'../supabase/ical.sql');
-const SETUP=path.resolve(__dirname,'../supabase/setup.sql'), REPORT=path.resolve(__dirname,'../supabase/ical-report.sql');
+const SETUP=path.resolve(__dirname,'../supabase/setup.sql'), REPORT=path.resolve(__dirname,'../supabase/archive/ical-report.sql');
 const CONN=(process.env.STAYLOG_PG||'').split(/\s+/).filter(Boolean);
 if(!CONN.length){console.log('STAYLOG_PG not set — skipping the SQL checks (see the header).');process.exit(0);}
 let pass=0,fail=0;
@@ -80,7 +80,7 @@ for(const tb of ['ical_events','ical_feeds']){
   r=as('anon','',`truncate ${tb} cascade`);      ok(`cannot truncate ${tb}`, /permission denied/.test(r.err), r.err||r.out);
 }
 
-console.log('\n— the comparison report (supabase/ical-report.sql) —');
+console.log('\n— the comparison report (supabase/archive/ical-report.sql) —');
 r=psql(DB,[],`delete from ical_events; delete from ical_feeds;
  insert into public.properties (id, owner_id, name) values ('p1','${U1}','Raaya Vasyam');
  insert into ical_feeds (id, owner_id, property_id, platform, url) values

@@ -3,7 +3,7 @@
    in automatically and settles the booking; above that it is a real balance.
    balanceDue = total − paid − round off; revenue = total − round off.
    The form, Mark paid, the receipt, revenue, the CSV, sync, the notify
-   function's balance alert, and (with STAYLOG_PG) supabase/round-off.sql. */
+   function's balance alert, and (with STAYLOG_PG) supabase/archive/round-off.sql. */
 const { chromium } = require('playwright');
 const http=require('http'),fs=require('fs'),path=require('path'),{execFileSync}=require('child_process');
 const ROOT=path.resolve(__dirname,'..');
@@ -207,7 +207,7 @@ console.log('\n— the 9 AM balance alert —');
 
 const CONN=(process.env.STAYLOG_PG||'').split(/\s+/).filter(Boolean);
 if(CONN.length){
-  console.log('\n— supabase/round-off.sql —');
+  console.log('\n— supabase/archive/round-off.sql —');
   const psql=(db,args)=>{try{return{out:execFileSync('psql',[...CONN,'-d',db,'-q','-t','-A','-v','ON_ERROR_STOP=1',...args],{encoding:'utf8',stdio:['pipe','pipe','pipe']}),err:''};}
     catch(e){return{out:'',err:String(e.stderr||e.message)};}};
   const DB='staylog_roundoff_test';
@@ -218,12 +218,12 @@ if(CONN.length){
     create function auth.uid() returns uuid language sql stable as $f$ select null::uuid $f$;
     create function auth.jwt() returns jsonb language sql stable as $f$ select '{}'::jsonb $f$;`]);
   let r=psql(DB,['-f',path.join(ROOT,'supabase/setup.sql')]); ok('setup.sql loads', !r.err, r.err);
-  r=psql(DB,['-f',path.join(ROOT,'supabase/round-off.sql')]); ok('first run', !r.err, r.err);
-  r=psql(DB,['-f',path.join(ROOT,'supabase/round-off.sql')]); ok('second run', !r.err, r.err);
+  r=psql(DB,['-f',path.join(ROOT,'supabase/archive/round-off.sql')]); ok('first run', !r.err, r.err);
+  r=psql(DB,['-f',path.join(ROOT,'supabase/archive/round-off.sql')]); ok('second run', !r.err, r.err);
   r=psql(DB,['-c',`select column_default, is_nullable, data_type from information_schema.columns where table_name='bookings' and column_name='round_off'`]);
   ok('bookings.round_off: numeric, not null, default 0', /^0\|NO\|numeric/.test(r.out.trim()), r.out);
   psql('postgres',['-c',`drop database if exists ${DB}`]);
-} else console.log('\n  (STAYLOG_PG not set — skipping supabase/round-off.sql)');
+} else console.log('\n  (STAYLOG_PG not set — skipping supabase/archive/round-off.sql)');
 
 await br.close(); srv.close();
 console.log(`\n${pass} passed, ${fail} failed`);

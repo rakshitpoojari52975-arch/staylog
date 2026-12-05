@@ -1,110 +1,125 @@
-# Supabase — what lives here
+# Supabase — what lives here (since v82)
 
-StayLog keeps your data on your phone. Supabase holds only what something
-online needs — Laxmi's page, the attendance / utensil / calendar drains and the
-reminders — plus an **encrypted backup** it cannot read (`backups`, see
-`backups.sql`). The exact columns are listed under "Sync model" in
-`CLAUDE.md`.
+StayLog runs on the **`stay` schema** since the switch-over (15 Nov 2026):
+Supabase is the source of truth, each phone keeps a copy and syncs row by
+row (`sync.js`). The old `public` tables are **read-only** and kept only for a
+rollback until phase 10 (no earlier than mid-February 2027, and only with
+Rakshit's written OK). How it got here: `docs/history.md`.
 
-Scripts are run by hand in the SQL editor, and every one is safe to run twice.
+Every script is run by hand in the **SQL editor** and is safe to run twice.
 
-## The new `stay` schema (revamp phase 1)
+## The `stay` scripts — run order
 
-Built beside the tables above; the app does not use it yet, and nothing in
-`public` changes.
+`stay` must be in Project Settings → **Data API** → **Exposed schemas**.
 
-1. Project Settings → **Data API** → **Exposed schemas**: add `stay` → Save.
-2. In the SQL editor, in this order: `stay/01-schema.sql`,
-   `stay/02-functions.sql`, `stay/03-access.sql`.
-3. `stay/check.sql`: every row should say `ok` (the last rows confirm the old
-   tables are still there, unchanged).
+| # | script | what it holds |
+|---|---|---|
+| 01 | `stay/01-schema.sql` | every table |
+| 02 | `stay/02-functions.sql` | money rules, receipts, `apply_change`, her marks → wage lines, her page, `staff_standing`, `is_owner`, `no_public_execute` |
+| 03 | `stay/03-access.sql` | row-level security, grants, the invites policies |
+| 04 | `stay/04-phase2.sql` | loans without staff, "changed since" indexes |
+| 05 | `stay/05-migrate.sql` | moving in, `stay.cutover`, `app_status.model` |
+| 06 | `stay/06-property-texts.sql` | Raaya Vasyam's texts into its properties (only empty fields) |
+| 07 | `stay/07-staff.sql` | "Works at", her profile, marking at a property |
+| 08 | `stay/08-team.sql` | managers: `my_access`, `team`, invite labels |
+| 09 | `stay/09-calendar.sql` | `ical_runs` (the import on the server) |
+| 10 | `stay/10-onboarding.sql` | platform invites, `open_account`, account checks |
+| 11 | `stay/11-legal.sql` | legal versions, acceptances, her notice |
+| 12 | `stay/12-plans.sql` | plans, the trial, the write guard, `public.staff_mark_today_at`, admin |
+| 13 | `stay/13-billing.sql` | Razorpay events, invoices, plans and prices |
+| 14 | `stay/14-paid-on.sql` | (a note since v80: her paydays live in 02) |
+| 15 | `stay/15-privacy.sql` | Aadhaar last 4, the audit log, support access |
+| 16 | `stay/16-encryption.sql` | encrypted columns (needs Vault); starting is separate |
+| 17 | `stay/17-upi.sql` | encrypts stored UPI details if encryption is on |
+|   | `stay/check.sql` | **run last: every row should say `ok`** |
 
-To undo: `stay/rollback-phase1.sql` (refuses once an account exists in
-`stay`), then remove `stay` from Exposed schemas.
+Re-running any one of them, or all of them in order, changes nothing
+(`tests/test_sql_rerun.js` proves it). After changing a script, run it, then
+`check.sql`. **A new script must end with**
+`do $np$ begin perform stay.no_public_execute(); end $np$;` (no function in
+`stay` may be callable by everyone).
 
-**Phase 6 (v65) — the team.** After merging:
-1. `stay/08-team.sql`, then `stay/check.sql` (all `ok`).
-2. Edge Functions → **Deploy a new function** named `team-invite`: paste
-   `functions/team-invite/index.ts`, turn **Verify JWT off**, deploy (no new
-   secrets).
-3. In the app: ⋯ → **Team** → **Invite a manager**, and send them the link.
-   Public sign-up stays off: an invite is the only way in.
+**Not in the run order** (run only when told to):
+- `stay/rollback-cutover.sql` — back to the old model (see Rollback below).
+- `stay/rollback-phase1.sql` — drops `stay` (refuses once an account exists).
+- `select stay.start_encryption('start');` / `stop_encryption('decrypt everything');`
+  and `select stay.mask_aadhaar('I have a fresh backup');` — one-off runs,
+  already done; see `CLAUDE.md`.
 
-**Phase 5 (v64) — staff.** After merging:
-1. `stay/07-staff.sql`, then `stay/check.sql` (all `ok`).
-2. Edge Functions → **Deploy a new function** named `staff-login`: paste
-   `functions/staff-login/index.ts`, turn **Verify JWT off**, deploy. It needs
-   no secrets of its own (Supabase provides the URL and service role key).
-3. In the app, Staff: give Lakshmi a property under **Works at** if you like,
-   and add your name (the staff page says "Ask <your name> if you're stuck").
+**Reports** (read-only, any time):
+- `stay/report-attendance.sql` — her marks, what became of each (done / held
+  for a missing rate / undone), days per month, did she mark today.
+- `stay/report-ical.sql` — every booking a calendar feed accounts for, to
+  compare with Airbnb and the Booking.com extranet.
 
-**Phase 4 (v63) — properties as data.** After merging: `stay/06-property-texts.sql`
-(fills the house rules, house notes and welcome lines of your properties with
-the texts the app used to carry, word for word; only empty fields). Its last
-query lists each property with what it now has.
+## Never run again
 
-**Phase 3 (v62) — moving in and switching over.** In this order:
+**`archive/`** — superseded; each starts "DO NOT RUN — superseded on … by …"
+and refuses once `app_status.model = 'stay'`. Kept for the record and for the
+tests that rebuild an old database:
+`update-functions.sql`, `update-wages.sql`, `receipts.sql`, `signature.sql`,
+`round-off.sql`, `payment-details.sql`, and the old model's reports
+`check-attendance.sql`, `why-no-expense.sql`, `ical-report.sql`.
 
-1. Merge the PR (the app becomes v62; nothing changes yet).
-2. SQL editor: `stay/05-migrate.sql`, then `stay/check.sql` (all `ok`).
-3. Edge Functions → **notify** and **ical-sync**: paste the new `index.ts`
-   of each and deploy (Verify JWT stays off). They read
-   `public.app_status.model` and keep working on the old tables until the
-   switch.
-4. On the iPhone: ⋯ → **Inventory**, screenshot it all.
-5. ⋯ → **Move to the new system** → **Copy and compare**. Check the report
-   against the screenshots. Run it again as often as you like; nothing
-   changes until step 6.
-6. **Switch over** (it compares once more first).
-7. Database → **Webhooks**: point the attendance webhook at
-   `stay.attendance` and the utensils one at `stay.utensil_marks`.
-8. Ask Lakshmi to reopen her page and check it shows as before.
+**The old model's scripts, kept for a rollback** (in this folder until phase
+10; they refuse to run while the model is `stay`, because they would replace
+her page's wrappers): `setup.sql`, `attendance.sql`, `checkout-wage.sql`,
+`utensils.sql`. Also done once and never again: `push.sql`, `inbox.sql`,
+`backups.sql`, `ical.sql`, `ical-connected.sql`, `minimal-cloud.sql`,
+`purge-private.sql`, `security-v60.sql` (+ its rollback),
+`change-staff-login.sql` (the old staff address; staff logins are made in
+the app now).
 
-To undo: `stay/rollback-cutover.sql`, point the two webhooks back at
-`public.attendance` / `public.utensil_marks`, reopen StayLog (it goes back
-to the old system with every change made since).
+## Edge Functions
 
-**Phase 2 (v61):** `stay/04-phase2.sql` after 03 (lets a loan have no staff
-member, as the house's own loans do; adds "changed since" indexes). Then
-`stay/check.sql` again: all `ok`. The app ships the new sync engine but does
-not use it until the switch-over (phase 3); nothing in `public` changes.
+Each is one file, `functions/<name>/index.ts`, pasted into Edge Functions →
+the function → Code → **Deploy**. **Verify JWT is off for all five**: each
+checks its callers itself (a cron secret, a signature, or the caller's own
+token).
 
-## v60 security fixes (once)
+| function | what | called by |
+|---|---|---|
+| `notify` | push reminders and the inbox | the hourly cron, two webhooks, `ical-sync`, the app's Send test |
+| `ical-sync` | reads the calendar links, makes the bookings | the 30-minute cron, the app's Import now |
+| `billing` | Razorpay webhook, subscribe / cancel, the daily sweep | Razorpay, the daily cron, the owner's app |
+| `staff-login` | makes / resets / switches off staff logins | the app (owner or manager with manage_staff) |
+| `team-invite` | peek and accept manager and owner invites | the invite link |
 
-1. Dashboard → **Authentication → Sign In / Providers** → turn off
-   **Allow new users to sign up**.
-2. **`utensils.sql`** again — her `staff_standing()` now matches every row by
-   owner.
-3. **`security-v60.sql`** — only owners can read or write; mark ids must match
-   staff and date; `sync_status` gains `device_id`; `app_status` is created. It
-   refuses (changing nothing) if `public.owners` is empty or step 2 was
-   skipped. Its last query should say `ok` for every table.
-4. Redeploy **`notify`** (paste `functions/notify/index.ts`).
+**Secrets** (Edge Functions → Secrets; never in the repository, a chat or a
+screenshot — `tests/test_secrets.js` and `tests/test_push_keys.js` check):
+`VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT`, `PUSH_CRON_SECRET`,
+`ICAL_CRON_SECRET`, `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`,
+`RAZORPAY_WEBHOOK_SECRET`, `FINGERPRINT_PEPPER` (set once, never changed).
+`SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` come with the project.
 
-## Moving to the minimal cloud (once)
+**Cron** (Integrations → Cron), each a POST with header `x-cron-secret`:
 
-1. **`backups.sql`**, then in StayLog: Cloud sync → Encrypted backup → set a
-   passphrase → **Test restore** ("Backup verified").
-2. **`minimal-cloud.sql`** — adds `bookings.balance_due` and
-   `sync_status.app_version`, and lets rows be written without the old private
-   columns. Deletes nothing.
-3. Open **StayLog v51** and let it sync. Once, it says "Removing private
-   details from the cloud". Let it make a backup (it does after each sync).
-4. **`purge-private.sql`** — drops the old private columns, hard-deletes
-   expenses that are not staff payouts and every tombstoned row, clears the
-   Airbnb reservation text from imported calendar events, and leaves every
-   table with only the privileges the app uses (no TRUNCATE). It refuses to
-   run unless there is an encrypted backup from the last 24 hours and the last
-   sync came from v51 or later. The check queries at its end show what is left.
+| job | schedule | function | body | secret |
+|---|---|---|---|---|
+| reminders | `0 * * * *` (hourly; each account from 9 AM on its own clock) | `notify` | `{"job":"daily"}` | `PUSH_CRON_SECRET` |
+| calendars | `*/30 * * * *` | `ical-sync` | `{}` | `ICAL_CRON_SECRET` |
+| billing sweep | once a day, any hour | `billing` | `{"job":"sweep"}` | `PUSH_CRON_SECRET` |
 
-Redeploy the `notify` and `ical-sync` functions with this release (paste each
-`index.ts`): `notify` reads `balance_due` and sends no guest names;
-`ical-sync` stops storing an imported stay's reservation text.
+**Webhooks** (Database → Webhooks), both to `notify`, POST, events Insert and
+Update, header `x-cron-secret: PUSH_CRON_SECRET`:
+- table **`stay.attendance`**
+- table **`stay.utensil_marks`**
+
+Each function's own README (`functions/notify`, `ical-sync`, `billing`) has
+the details and what to check when something goes wrong.
+
+## Rollback (the switch-over)
+
+1. SQL editor: `stay/rollback-cutover.sql` (her functions back, the old
+   tables writable, her marks since the switch copied back).
+2. Point the two webhooks back at `public.attendance` and
+   `public.utensil_marks`.
+3. Reopen StayLog: phones follow `app_status.model` back to the old system.
+   The Edge Functions read the model on every request; nothing to redeploy.
 
 ## Supabase's own backups
 
-Supabase may keep its own automatic backups of the database, depending on your
-plan (Database → Backups in the dashboard shows what exists and for how long).
-**Those still contain the old data — names, phone numbers, amounts — until they
-age out under your plan's retention.** Nothing in this repository can reach
-them. If you need them gone sooner, ask Supabase support.
+Supabase may keep automatic backups of the database (Database → Backups
+shows what exists and for how long). They hold whatever the database held
+then, until they age out under the plan's retention; nothing in this
+repository can reach them.
