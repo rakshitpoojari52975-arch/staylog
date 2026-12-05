@@ -1,4 +1,4 @@
-/* supabase/payment-details.sql on a real Postgres, after setup.sql, with
+/* supabase/archive/payment-details.sql on a real Postgres, after setup.sql, with
    stand-ins for what Supabase provides: runs twice, refuses a malformed UPI ID
    or a non-image QR, and keeps the details the owner's alone — the house help
    and anyone not signed in see none of it.
@@ -35,8 +35,8 @@ ok('Supabase stand-ins are in place', !r.err, r.err);
 r=psql(DB,['-f',F('setup.sql')]); ok('setup.sql loads', !r.err, r.err);
 
 console.log('\n— runs, and runs again —');
-r=psql(DB,['-f',F('payment-details.sql')]); ok('first run', !r.err, r.err);
-r=psql(DB,['-f',F('payment-details.sql')]); ok('second run changes nothing and does not fail', !r.err, r.err);
+r=psql(DB,['-f',F('archive/payment-details.sql')]); ok('first run', !r.err, r.err);
+r=psql(DB,['-f',F('archive/payment-details.sql')]); ok('second run changes nothing and does not fail', !r.err, r.err);
 const cols=sql(`select string_agg(column_name,',' order by column_name) from information_schema.columns
   where table_schema='public' and table_name='properties' and column_name in ('upi_id','upi_payee','upi_qr','bank_details')`).out.trim();
 ok('the four columns exist', cols==='bank_details,upi_id,upi_payee,upi_qr', cols);

@@ -41,8 +41,8 @@ let r=sql(`
   alter default privileges in schema public grant all on tables to anon, authenticated;
   insert into auth.users(id) values ('${O}'),('${HER}'),('${X}');`);
 ok('Supabase stand-ins are in place', !r.err, r.err);
-for(const f of ['setup.sql','update-functions.sql','attendance.sql','checkout-wage.sql','utensils.sql','receipts.sql','signature.sql',
-                'payment-details.sql','round-off.sql','ical.sql','push.sql','backups.sql']){
+for(const f of ['setup.sql','archive/update-functions.sql','attendance.sql','checkout-wage.sql','utensils.sql','archive/receipts.sql','archive/signature.sql',
+                'archive/payment-details.sql','archive/round-off.sql','ical.sql','push.sql','backups.sql']){
   r=psql(DB,['-f',F(f)]); ok(`${f} loads`, !r.err, r.err); }
 
 console.log('\n— the database as it is today, with private details in it —');
@@ -174,9 +174,9 @@ ok('Laxmi cannot read the bookings table directly', as('authenticated',HER,`sele
 const anon=as('anon','',`select count(*) from public.bookings`);
 ok('anon gets nothing', !!anon.err||anon.out.trim()==='0', anon);
 r=psql(DB,['-f',F('minimal-cloud.sql')]); ok('minimal-cloud.sql is still safe to run after the purge', !r.err, r.err);
-r=psql(DB,['-f',F('ical-report.sql')]); ok('ical-report.sql still runs', !r.err, r.err);
-r=psql(DB,['-f',F('check-attendance.sql')]); ok('check-attendance.sql still runs', !r.err, r.err);
-r=psql(DB,['-f',F('why-no-expense.sql')]); ok('why-no-expense.sql still runs', !r.err, r.err);
+r=psql(DB,['-f',F('archive/ical-report.sql')]); ok('ical-report.sql still runs', !r.err, r.err);
+r=psql(DB,['-f',F('archive/check-attendance.sql')]); ok('check-attendance.sql still runs', !r.err, r.err);
+r=psql(DB,['-f',F('archive/why-no-expense.sql')]); ok('why-no-expense.sql still runs', !r.err, r.err);
 
 psql('postgres',['-c',`drop database if exists ${DB}`]);
 console.log(`\n${pass} passed, ${fail} failed`);

@@ -1,7 +1,8 @@
 -- ─────────────────────────────────────────────────────────────────────────────
 -- StayLog — check the new `stay` schema. Read-only: changes nothing.
--- Run after 01 → 02 → 03 → 04. Every row should say "ok"; anything else names
--- what to fix (usually: run the scripts again, in order).
+-- Run after 01 → 02 → … → 17, in order. Every row should say "ok"; anything
+-- else names what to fix (usually: run the scripts again, in order). The
+-- 16-encryption row needs Supabase Vault, which only the real project has.
 -- ─────────────────────────────────────────────────────────────────────────────
 with expected(t) as (values
   ('accounts'),('platform_admins'),('members'),('member_properties'),('staff_logins'),('invites'),
@@ -138,8 +139,19 @@ checks as (
                                           where a.grantee = 0 or a.grantee = to_regrole('anon')))
               then 'PROBLEM — run 02-functions.sql to 17-upi.sql again, in order' else 'ok' end
   union all
-  -- 7. the old app's tables are still there and untouched by this phase
-  select 'old table public.' || t, case when to_regclass('public.' || t) is not null then 'ok (unchanged)' else 'not found' end
+  -- 7. the old app's tables: kept (for a rollback, until phase 10), and
+  --    read-only for the app since the switch-over (stay.cutover)
+  select 'old table public.' || t,
+         case when to_regclass('public.' || t) is null then 'not found'
+              when old.model is distinct from 'stay' then 'ok (in use: the old model)'
+              when to_regrole('authenticated') is not null
+                   and has_table_privilege('authenticated', 'public.' || t, 'INSERT') then 'PROBLEM — the app can write it again: were the old scripts re-run? see supabase/README.md'
+              else 'ok (read-only since the switch-over)' end
   from unnest(array['properties','bookings','expenses','staff','loans','loan_repayments','attendance']) t
+  cross join (select case when to_regclass('public.app_status') is not null
+                           and exists (select 1 from information_schema.columns
+                                        where table_schema = 'public' and table_name = 'app_status' and column_name = 'model')
+                          then (xpath('/row/model/text()', query_to_xml('select model from public.app_status where id = 1', false, true, '')))[1]::text
+                     end as model) old
 )
 select * from checks order by (result like 'ok%'), "check";

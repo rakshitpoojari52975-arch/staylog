@@ -8,7 +8,7 @@
 // ─── Build ────────────────────────────────────────────────────────────────────
 // Bump BOTH of these together. This date sat at 28 Sept through a dozen
 // releases and was read, reasonably, as proof the upload had not landed.
-const APP_VERSION='v81', APP_BUILT='29 Nov 2026';
+const APP_VERSION='v82', APP_BUILT='5 Dec 2026';
 // The CACHE_NAME of the sw.js released with this app.js. Every release bumps
 // APP_VERSION and CACHE_NAME together, so one is derived from the other rather
 // than being a fourth thing to forget; the tests fail if they ever disagree.
@@ -6083,7 +6083,7 @@ function renderRepaymentModal(){
   return modal('Record Repayment',content);
 }
 
-// A UPI ID: name@handle. Mirrors the check in payment-details.sql.
+// A UPI ID: name@handle (checked here only; the old model's payment-details.sql, now in supabase/archive, had the same check).
 const UPI_ID_RE=/^[A-Za-z0-9._-]{2,}@[A-Za-z0-9.-]{2,}$/;
 // The QR is kept as a PNG data: URL (like the signature), scaled down so it
 // syncs quickly but stays sharp enough to scan. PNG, not JPEG: JPEG blurs the

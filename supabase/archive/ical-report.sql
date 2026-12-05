@@ -1,3 +1,20 @@
+-- ═════════════════════════════════════════════════════════════════════════════
+-- DO NOT RUN — superseded on 5 Dec 2026 by supabase/stay/report-ical.sql (the old model's
+-- report; the old tables are read-only since the switch-over). Kept for a
+-- rollback, and for the tests that rebuild an old database.
+-- ═════════════════════════════════════════════════════════════════════════════
+do $guard$ begin
+  -- Reads the old tables. Refuses once StayLog is on the new system, where they
+  -- no longer change: use supabase/stay/report-*.sql instead.
+  -- (read dynamically: a database before app_status has no such table)
+  if to_regclass('public.app_status') is not null
+     and exists (select 1 from information_schema.columns
+                  where table_schema = 'public' and table_name = 'app_status' and column_name = 'model')
+     and (xpath('/row/n/text()', query_to_xml('select count(*) as n from public.app_status where model = ''stay''', false, true, '')))[1]::text <> '0' then
+    raise exception 'This report reads the old tables. StayLog has moved to the new system: run supabase/stay/report-attendance.sql or report-ical.sql.';
+  end if;
+end $guard$;
+
 -- StayLog · every booking that came from the calendar import
 -- ─────────────────────────────────────────────────────────────────────────────
 -- Paste into the Supabase SQL editor to compare against Airbnb and the

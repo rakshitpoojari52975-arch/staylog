@@ -18,6 +18,20 @@
 -- says to run it; nothing is lost on the phone.
 -- ─────────────────────────────────────────────────────────────────────────────
 
+-- ─── v82 guard ───────────────────────────────────────────────────────────────
+-- The old model's script. Since the switch-over her functions are wrappers
+-- over `stay`; re-running this would replace them. It refuses once
+-- public.app_status.model = 'stay' (after a rollback it runs as before).
+do $guard$ begin
+  -- (read dynamically: a database before app_status has no such table)
+  if to_regclass('public.app_status') is not null
+     and exists (select 1 from information_schema.columns
+                  where table_schema = 'public' and table_name = 'app_status' and column_name = 'model')
+     and (xpath('/row/n/text()', query_to_xml('select count(*) as n from public.app_status where model = ''stay''', false, true, '')))[1]::text <> '0' then
+    raise exception 'Do not run this script: StayLog has moved to the new system (supabase/stay). See supabase/README.md.';
+  end if;
+end $guard$;
+
 alter table public.staff    add column if not exists checkout_wage numeric;
 alter table public.expenses add column if not exists wage_kind     text;
 alter table public.expenses add column if not exists auto_amount   numeric;
