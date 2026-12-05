@@ -202,8 +202,8 @@ console.log('\n— the 9 AM balance alert —');
   ok('a round off on Airbnb is ignored', N.balanceDue({total_amount:1000,paid:990,round_off:10,source:'Airbnb'})===10);
   ok('without the column yet, as before', N.balanceDue({total_amount:1000,paid:994.99,source:'Direct'})===5.01);
   const fn=fs.readFileSync(path.join(ROOT,'supabase/functions/notify/index.ts'),'utf8');
-  ok('the alert reads balance_due; the amounts (with round_off if present) only for an older database',
-     /cols \+ ',balance_due'/.test(fn)&&/',source,total_amount,paid,round_off'/.test(fn)); }
+  ok('the old model reads balance_due; the new model the amounts with round_off (v81: no fallback for a database before minimal-cloud.sql)',
+     /',balance_due'/.test(fn)&&/',source,total_amount,paid,round_off'/.test(fn)&&!/',source,total_amount,paid'\)/.test(fn)); }
 
 const CONN=(process.env.STAYLOG_PG||'').split(/\s+/).filter(Boolean);
 if(CONN.length){

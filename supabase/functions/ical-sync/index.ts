@@ -273,7 +273,7 @@ function db(env: Env, fetchImpl: Fetch) {
   const headers: Record<string, string> = { apikey: key, 'Content-Type': 'application/json' };
   if (key.startsWith('eyJ')) headers.Authorization = `Bearer ${key}`;
   // Old model or new (v62): public.app_status.model says which. In the new
-  // one every table is in `stay` and rows are by account_id.
+  // one every table is in `stay` (PostgREST's profile headers).
   const call = async (method: string, path: string, body?: unknown, extra: Record<string, string> = {}, schema?: string) => {
     const sch = schema !== undefined ? schema : (d.stay ? 'stay' : '');
     const prof: Record<string, string> = sch ? { 'Accept-Profile': sch, 'Content-Profile': sch } : {};
@@ -284,6 +284,7 @@ function db(env: Env, fetchImpl: Fetch) {
     const t = await res.text();
     return t ? JSON.parse(t) : null;
   };
+
   const d = {
     base, key,
     stay: false,

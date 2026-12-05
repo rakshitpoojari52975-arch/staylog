@@ -327,18 +327,9 @@ console.log('\n— the inbox: every reminder is kept in push_log —');
   await F.handle(post({job:'daily'},CRON),ENV,W.fetch,NOW);
   const keys=W.tables.push_log.map(l=>l.key);
   ok('rows older than 60 days are pruned, newer ones kept', !keys.includes('old')&&keys.includes('edge')&&keys.includes('new'), keys); }
-{ // before inbox.sql: push_log has only owner_id, key, sent_at — the old behaviour
-  const W=world({...base(),bookings:[B({id:'arr',check_in:'2026-10-21',check_out:'2026-10-24',status:'confirmed'})]});
-  const f=W.fetch; W.fetch=async(url,init={})=>{const u=new URL(url);
-    if(u.pathname==='/rest/v1/push_log'&&['POST','PATCH'].includes((init.method||'').toUpperCase())){
-      const rows=[].concat(JSON.parse(init.body));
-      if(rows.some(r=>Object.keys(r).some(k=>!['owner_id','key','sent_at'].includes(k))))
-        return new Response(JSON.stringify({code:'PGRST204',message:"Could not find the 'alert' column of 'push_log' in the schema cache"}),{status:400});}
-    return f(url,init);};
-  await F.handle(post({job:'daily'},CRON),ENV,W.fetch,NOW);
-  await F.handle(post({job:'daily'},CRON),ENV,W.fetch,NOW);
-  ok('without inbox.sql the reminder still goes, once', (await pushesFor(W,iphone)).length===1, W.tables.push_log);
-  ok('logged the old way', W.tables.push_log.length===1&&W.tables.push_log[0].key==='arrival:arr:2026-10-21'); }
+{ // v81: no fallback for a database before inbox.sql (it has run everywhere)
+  const src=require('fs').readFileSync(require('path').join(__dirname,'..','supabase','functions','notify','index.ts'),'utf8');
+  ok('no "before inbox.sql" claim by key alone (d.legacy is gone)', !/d\.legacy|legacy:\s*false/.test(src)); }
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail?1:0);

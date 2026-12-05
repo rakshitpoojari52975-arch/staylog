@@ -33,11 +33,8 @@
   const OTHER_LOGIN = 'This phone\u2019s StayLog belongs to another login. Sign in with that one — your data is safe on this phone.';
   const lsGet = k => { try { return localStorage.getItem(k) || ''; } catch { return ''; } };
   const lsSet = (k, v) => { try { v ? localStorage.setItem(k, v) : localStorage.removeItem(k); } catch {} };
-  const newId = () => (window.crypto && crypto.randomUUID) ? crypto.randomUUID()
-    : Date.now().toString(36) + Math.random().toString(36).slice(2);
-  function deviceId() { let d = lsGet(DEVICE_KEY); if (!d) { d = newId(); lsSet(DEVICE_KEY, d); } return d; }
-  const deviceLabel = () => { const ua = navigator.userAgent || '';
-    return /iPhone/.test(ua) ? 'iPhone' : /iPad/.test(ua) ? 'iPad' : /Android/.test(ua) ? 'Android phone' : 'this browser'; };
+  const U = window.StayLogUtil;
+  const { newId, deviceId, deviceLabel, localToday, inNewModel } = U;
   // A login may take this phone when the phone is already its, unclaimed, or empty.
   function mayUse(userId) {
     const bound = lsGet(OWNER_KEY);
@@ -524,10 +521,6 @@
   // before v55, when deleting was possible, stays deleted), and how a
   // mirrored or hand-entered stay is linked, not doubled.
   const ICAL_COLS = 'feed_id,uid,property_id,platform,start_date,end_date,summary,description,kind,gone_at,imported_booking_id';
-  const localToday = () => {
-    const d = new Date();
-    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-  };
   // Deterministic, and inside ID_OK: a re-run rewrites the same booking.
   function fnv(str, seed) {
     let h = seed >>> 0;
@@ -547,7 +540,8 @@
     return `Imported from the ${e.platform} calendar. The feed carries no name or amount; fill them in.`;
   }
 
-  // Pure: what the events mean for these bookings. Exposed for the tests.
+  // Pure: what the events mean for these bookings. sync.js runs it too
+  // (StayLogCloud._planIcal), and the ical-sync function holds a word-for-word copy.
   //  • Airbnb "Reserved" first: those are certainly stays.
   //  • Then Booking.com, whose events are all "CLOSED - Not available".
   //  • Airbnb blocks last, and they never create a booking: with the two
@@ -784,14 +778,13 @@
   }
   // In the new model (sync.js active) these tables are in `stay`, by account
   // (and, for a person's own devices, choices and inbox, by user too).
-  const stayAcct = () => (window.StayLogSync && window.StayLogSync.isActive()) ? window.StayLogSync.model().account : null;
-  const T = (c, table) => stayAcct() ? c.schema('stay').from(table) : c.from(table);
+  const T = (c, table) => inNewModel() ? c.schema('stay').from(table) : c.from(table);
   // Feed links live only in the cloud: they are read by the function there.
   async function listFeeds() {
     if (!session) throw new Error('not signed in');
     const c = await client();
     const cols = 'id,property_id,platform,url,last_fetched_at,last_ok_at,last_error,last_count';
-    const acct = stayAcct();
+    const acct = inNewModel();
     const { data, error } = acct ? await c.schema('stay').from('ical_feeds').select('*').eq('account_id', acct)
       : await selectFeeds(c, session.user.id, cols);
     if (error) throw error;
@@ -808,7 +801,7 @@
   async function setFeedConnected(feedId, on) {
     if (!session) throw new Error('not signed in');
     const c = await client();
-    const acct = stayAcct();
+    const acct = inNewModel();
     const { error } = await T(c, 'ical_feeds').update({ connected: !!on })
       .eq(acct ? 'account_id' : 'owner_id', acct || session.user.id).eq('id', feedId);
     if (error) throw new Error(columnMissing(error) ? `Run ${CONNECTED_SQL} in Supabase first.` : (error.message || String(error)));
@@ -818,7 +811,7 @@
     const c = await client();
     const owner = session.user.id;
     url = String(url || '').trim();
-    const acct = stayAcct();
+    const acct = inNewModel();
     if (acct) {
       const F = () => c.schema('stay').from('ical_feeds');
       const { data: have, error: e0 } = await F().select('id').eq('account_id', acct).eq('property_id', propertyId).eq('platform', platform);
@@ -855,7 +848,7 @@
     const c = await client();
     const { data, error } = await c.functions.invoke('ical-sync', { body: {} });
     if (error) throw new Error(error.message || 'The calendar import could not be reached.');
-    if (stayAcct()) { await window.StayLogSync.sync({ manual: true }); return data; }
+    if (inNewModel()) { await window.StayLogSync.sync({ manual: true }); return data; }
     const d = window.STAYLOG_GET_DATA && window.STAYLOG_GET_DATA();
     if (d) await push(d, { manual: true });
     return data;
@@ -909,10 +902,9 @@
   // Once this phone is switched over to the new model (sync.js, phase 3),
   // the old whole-state sync stands down for good: it would push the new
   // copy into the old tables and tombstone what it lacks.
-  const newModel = () => !!(window.StayLogSync && window.StayLogSync.isActive());
   async function push(data, opts) {
     opts = opts || {};
-    if (newModel()) return;
+    if (inNewModel()) return;
     if (!session) throw new Error('not signed in');
     // Two pushes can now overlap — opening the app starts one, and an edit a
     // moment later starts another. Dropping the second would leave the newer
@@ -1065,7 +1057,7 @@
     const k = (sub && sub.keys) || {};
     if (!sub || !sub.endpoint || !k.p256dh || !k.auth) throw new Error('the browser gave no usable subscription');
     const c = await client();
-    const acct = stayAcct();
+    const acct = inNewModel();
     const { error } = acct
       ? await c.schema('stay').from('push_subscriptions').upsert({ account_id: acct, user_id: session.user.id, endpoint: sub.endpoint,
           device_id: lsGet(DEVICE_KEY) || null, p256dh: k.p256dh, auth: k.auth, device: device || null, last_seen_at: new Date().toISOString() },
@@ -1078,7 +1070,7 @@
   async function pushRemove(endpoint) {
     if (!session || !endpoint) return;
     const c = await client();
-    const acct = stayAcct();
+    const acct = inNewModel();
     const { error } = acct
       ? await c.schema('stay').from('push_subscriptions').delete().eq('account_id', acct).eq('user_id', session.user.id).eq('endpoint', endpoint)
       : await c.from('push_subscriptions').delete().eq('endpoint', endpoint);
@@ -1087,7 +1079,7 @@
   async function pushPrefs() {
     if (!session) throw new Error('not signed in');
     const c = await client();
-    const acct = stayAcct();
+    const acct = inNewModel();
     const { data, error } = acct
       ? await c.schema('stay').from('notification_prefs').select('prefs').eq('account_id', acct).eq('user_id', session.user.id)
       : await c.from('notification_prefs').select('prefs').eq('owner_id', session.user.id);
@@ -1097,7 +1089,7 @@
   async function savePushPrefs(prefs) {
     if (!session) throw new Error('not signed in');
     const c = await client();
-    const acct = stayAcct();
+    const acct = inNewModel();
     const { error } = acct
       ? await c.schema('stay').from('notification_prefs').upsert({ account_id: acct, user_id: session.user.id, prefs,
           updated_at: new Date().toISOString() }, { onConflict: 'account_id,user_id' })
@@ -1115,7 +1107,7 @@
     if (!session) throw new Error('not signed in');
     const c = await client();
     const since = new Date(Date.now() - 30 * 86400e3).toISOString();
-    const acct = stayAcct();
+    const acct = inNewModel();
     // New model: each row's property, for the property picker (v69).
     let q0 = T(c, 'push_log').select('key,title,body,url,alert,sent_at,delivered,read_at' + (acct ? ',property_id' : ''));
     q0 = acct ? q0.eq('account_id', acct).eq('recipient', session.user.id) : q0.eq('owner_id', session.user.id);
@@ -1128,7 +1120,7 @@
     if (!session) throw new Error('not signed in');
     if (Array.isArray(keys) && !keys.length) return;
     const c = await client();
-    const acct = stayAcct();
+    const acct = inNewModel();
     let q = T(c, 'push_log').update({ read_at: new Date().toISOString() });
     q = (acct ? q.eq('account_id', acct).eq('recipient', session.user.id) : q.eq('owner_id', session.user.id)).is('read_at', null);
     if (Array.isArray(keys)) q = q.in('key', keys);
@@ -1164,7 +1156,7 @@
       online: navigator.onLine,
       dirty, pushing, lastSync: last, lastError, brake, schemaBehind, privacyNote,
       // New model: the figures sync.js works out (and the server's run record).
-      icalLog: stayAcct() ? (window.StayLogSync.icalLog && window.StayLogSync.icalLog()) || null : icalLog,
+      icalLog: inNewModel() ? (window.StayLogSync.icalLog && window.StayLogSync.icalLog()) || null : icalLog,
       utensils: { held: utHeld, error: utError, setUp: utSetUp, last: utLast }, heldMarks: held, attError, attLog, attLast,
       devicePaused, deviceId: lsGet(DEVICE_KEY), boundOwner: lsGet(OWNER_KEY), retired, model,
     };
@@ -1172,7 +1164,7 @@
 
   // Called by the app whenever local data changes.
   function markDirty(getData) {
-    if (newModel()) return;
+    if (inNewModel()) return;
     dirty = true;
     notify();
     if (!session || !navigator.onLine) return;
@@ -1192,7 +1184,7 @@
   // syncs when it is opened and when it comes back to the foreground.
   let lastCheck = 0;
   async function checkIn(force) {
-    if (newModel()) return;
+    if (inNewModel()) return;
     if (!session || !navigator.onLine || pushing) return;
     const now = Date.now();
     if (!force && now - lastCheck < 30000) return;   // returning to the app repeatedly is cheap
@@ -1213,13 +1205,12 @@
     // "This is now my only phone": the next sync claims the account for this device.
     takeOver: async () => { takeover = true; devicePaused = null; notify();
       const d = window.STAYLOG_GET_DATA && window.STAYLOG_GET_DATA(); if (d) await push(d, { manual: true }); },
-    deviceId, newId,
     pushSave, pushRemove, pushPrefs, savePushPrefs, pushTest,
     inboxList, inboxRead,
-    _planIcal: planIcal, _icalBookingId: icalBookingId, _coverageGaps: coverageGaps,   // for the tests
+    // used by sync.js (the import and the "Still open on …" check) and the tests
+    _planIcal: planIcal, _icalBookingId: icalBookingId, _coverageGaps: coverageGaps,
     onChange: fn => listeners.push(fn),
     onSynced: fn => synced.push(fn),       // after each successful push
     client,                                // for backup.js; same session, same no-store fetch
-    staffEmail: u => `${String(u || '').trim().toLowerCase()}@${CFG.staffEmailDomain}`,
   };
 })();

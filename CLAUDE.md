@@ -87,7 +87,7 @@ Agreed decisions (his answers, 15 Nov 2026):
 - **Retired detector**: each push and each start read
   `public.app_status.min_version`; an app below it writes nothing and shows
   "StayLog has been updated — close and reopen" (a strip, not an error).
-- New ids are `crypto.randomUUID()` (`uid()`, `StayLogCloud.newId`).
+- New ids are `crypto.randomUUID()` (`uid()`; since v81 `StayLogUtil.newId` in `util.js`).
 
 ### Phase 1 — the `stay` schema (SQL only; the app does not use it yet)
 - `supabase/stay/01-schema.sql` → `02-functions.sql` → `03-access.sql` →
@@ -152,7 +152,7 @@ Agreed decisions (his answers, 15 Nov 2026):
   Active only when localStorage `staylog_model` = `{mode:'stay', user,
   account}`, which only the switch-over (phase 3) sets. Until then nothing in
   it runs and `cloud.js` syncs as before. Once active, `cloud.js`'s `push`,
-  `markDirty` and `checkIn` stand down (`newModel()`).
+  `markDirty` and `checkIn` stand down (`inNewModel()`, `util.js`, since v81).
 - **Mappers** (`SPEC`): phone camelCase ⇄ `stay` columns. Unknown fields →
   `legacy`; a value a column can't hold as it is (a number typed as text, a
   bad date) is kept in `legacy.$orig` and comes back until another device
@@ -343,7 +343,8 @@ Agreed decisions (his answers, 15 Nov 2026):
   More than one property: "Where are you working today?" (remembered,
   `staylog_staff_prop`) and `staff_mark_today_at`. Times from her
   properties. Offline copy per login (`staylog_staff_cache:<user id>`; the old
-  shared `rv_staff_cache` is removed). Without 07 (no profile) it still works.
+  shared `rv_staff_cache` was removed on every phone; v81 dropped that step).
+  Without 07 (no profile) it still works.
 
 ### Phase 6 — v65 (the team)
 - **`supabase/stay/08-team.sql`** (after 07): `stay.invites.label` (who it
@@ -525,7 +526,7 @@ code, v82 SQL folder and docs); nothing visible changes but what is listed.
 Phase 10 still waits.
 - **Wages are priced on the server in the new model, only there**: the
   start-up `repriceWages` and the one after a restore run only when
-  `!stayActive()` (the one in `mutateData` already did).
+  not in the new model (the one in `mutateData` already did).
 - **A sync never redraws an open form** (`STAYLOG_REPLACE_DATA`): while an
   `EDIT_MODALS` form is open the new data is taken in and saved, but the form
   is left as typed; closing it renders. If the record being edited changed
@@ -590,6 +591,42 @@ Phase 10 still waits.
     (TRUNCATE says so), so a re-run keeps later scripts' grants (13's GSTIN
     column); service_role gets 01's tables and 02's functions by name (a
     re-run gave it ALL on append-only tables and SQL-editor-only functions).
+
+### v81 — clean-up, group 2 (dead code and stale bits)
+Nothing a user sees changes, except three texts that now come from data.
+- **`util.js`** (loaded first in `index.html`, in the worker's list):
+  `window.StayLogUtil` — `localDay` / `localToday` (never UTC), `newId`
+  (`crypto.randomUUID`), `deviceId` (`staylog_device`), `deviceLabel`
+  (sync_status: "iPhone", "Android phone"), `deviceWord` / `isIOS` (in a
+  sentence: "this phone"), `b64` / `unb64` / `b64url` / `unb64url`, and
+  **`inNewModel()`** — the one test for "the new model is on" (the account
+  it is on for, or null), in place of app.js `stayActive`, cloud.js
+  `newModel` / `stayAcct` and backup.js's own. app.js, cloud.js, sync.js
+  and backup.js keep no copy of these. Tests that load a script on its own
+  load `util.js` before it. `staff.js` (its own page) is unchanged.
+- **Gone:** `propFilterChips`, `expPaidBadge`, `downloadReceipt`,
+  `openWhatsApp`, `homeName`, `StayLogCloud.deviceId / newId / staffEmail`
+  (nobody called them; `status().deviceId` stays), app.js's copy of the theme
+  functions and `ensureDarkTokens` (index.html's are the ones; the files ship
+  together since v44), CSS `.card-flat`, `--radius-xs`, staff.html's
+  `--accent-line`, and staff.js's removal of `rv_staff_cache` (**staff.js
+  v16**). notify: the "before inbox.sql" claim by key alone (`d.legacy`) and
+  the "before minimal-cloud.sql" amounts.
+- **Texts from data:** the Face ID row says "uses this <device>'s Face ID"
+  (`deviceName()`); a plan's name carries its property limit from the
+  account's `properties_allowed`, else `stay.plans` as last read
+  (`planName`, `planLimit`; none written in the code); a manager's invite
+  says "help manage <business name>" (`acctSettings().name`).
+- **Comments** that had gone stale (app.js's v7/v8 header, "there is no plain
+  export", `gapClosed` "not in MIRROR", cloud.js "for the tests" on hooks
+  sync.js uses, sync.js "DORMANT", cloud-config.js's VAPID note above
+  `storeBuild`, "policies in setup.sql") now say what is true.
+- **Edge Function helpers copied word for word** (single files, no imports):
+  `CORS` and `json` in all five; the REST client, `fnv`, `icalBookingId` and
+  `inPool` in notify and ical-sync (notify now uses ical-sync's `inPool`, no
+  deadline); `fnv` / `icalBookingId` also as cloud.js has them.
+  `tests/test_function_helpers.js` fails if one drifts. Change them together.
+- `tests/test_cleanup.js`.
 
 ### Stage 4b — v78 (encrypted columns)
 - **`supabase/stay/16-encryption.sql`** (after 15). **Running it encrypts
@@ -1375,9 +1412,8 @@ also fetch from Supabase with `cache: 'no-store'` as a second layer.
     `#open=<id>&send=arrival` (the name is on the phone).
   - `balances`: check-out **tomorrow**, `source` Direct (or blank) or
     Booking.com, not cancelled, `balance_due` > 0 (the phone works it out by
-    its own rule and mirrors it; null for other platforms). Only a database
-    from before `minimal-cloud.sql` falls back to the old amounts and its own
-    `balanceDue`. Body "₹X to collect · <property>", no name. Never on the day itself, never
+    its own rule and mirrors it; null for other platforms). (v81 dropped the
+    fallback for a database from before `minimal-cloud.sql`.) Body "₹X to collect · <property>", no name. Never on the day itself, never
     Airbnb or other platforms (the same pair as `paysUsDirectly`). Opens
     `#open=<id>&send=payment`.
   - `backup`: no encrypted backup in 3 days (see Encrypted backup).
@@ -1698,6 +1734,7 @@ also fetch from Supabase with `cache: 'no-store'` as a second layer.
     node tests/test_checkboxes.js        # v66: every checkbox keeps its tick — appearance, a tap ticks it, and it looks different ticked (pixels), light and dark
     node tests/test_move_app.js          # phase 3 in the app: Move to the new system — copy, compare (match / mismatch), switch, another phone joins, rollback
     node tests/test_notify_stay.js       # notify in the new model: by account, every owner, own devices/prefs/inbox, amounts + pays_directly_sources, marks, test push
+    node tests/test_cleanup.js           # v81: util.js loaded first and the only copy of the shared helpers, inNewModel everywhere, dead code gone, texts from data (device name, plan limits, business name)
     node tests/test_forms_sync.js        # v80: a sync never redraws an open form (typed text kept; "changed on another device — reload it?", Reload / Keep, removed), the outbox worked out at most once per render, no re-pricing on the phone in the new model (start, restore), one return-to-app handler
     node tests/test_function_helpers.js  # v80: sameText word for word in billing, notify and ical-sync; no other compare of a secret; an unset secret refused
     STAYLOG_PG="…" node tests/test_sql_rerun.js      # v80: one definition per function; 01 → 17 twice and each script again alone change nothing (bodies, definer, grants, triggers, policies, columns, constraints); no function open to PUBLIC; check.sql ok

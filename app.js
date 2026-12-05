@@ -1,12 +1,14 @@
-/* StayLog — Homestay Manager App
-   v7: ID proof attachment in bookings, warm PDF house rules, check-in/out times
-   v8: Staff registry + staff loan module — repayment schedule, payout deduction, loan analysis */
+/* StayLog — the homestay management app (owners and managers).
+   Vanilla JS, no build step; served by GitHub Pages, cached by sw.js. Data:
+   the phone's own copy (IndexedDB), synced with Supabase by sync.js (the
+   `stay` schema; the old model's cloud.js until the switch). Helpers shared
+   with the other files are in util.js. CLAUDE.md has the rules and why. */
 'use strict';
 
 // ─── Build ────────────────────────────────────────────────────────────────────
 // Bump BOTH of these together. This date sat at 28 Sept through a dozen
 // releases and was read, reasonably, as proof the upload had not landed.
-const APP_VERSION='v80', APP_BUILT='29 Nov 2026';
+const APP_VERSION='v81', APP_BUILT='29 Nov 2026';
 // The CACHE_NAME of the sw.js released with this app.js. Every release bumps
 // APP_VERSION and CACHE_NAME together, so one is derived from the other rather
 // than being a fourth thing to forget; the tests fail if they ever disagree.
@@ -52,7 +54,9 @@ function idbSet(k,v){return openDB().then(db=>new Promise((res,rej)=>{const r=db
 // The new model (revamp phase 2) keeps its copy under its own key, one per
 // login and account, and never writes the old ones: switching back finds the
 // old copy exactly as it was. Dormant until the switch-over (phase 3).
-const stayActive=()=>!!(window.StayLogSync&&window.StayLogSync.isActive());
+const U=window.StayLogUtil;
+// The one test for "the new model is on" (util.js): the account, or null.
+const inNewModel=U.inNewModel;
 // The account's own settings (v71, ⋯ → Account settings; the new model only):
 // its currency and the sources whose guests pay the house. The old model and
 // "not read yet" are Raaya Vasyam's: rupees, Direct and Booking.com.
@@ -86,12 +90,12 @@ const lsDevice=()=>{try{return localStorage.getItem('staylog_device')||'';}catch
 // whole outbox, so a render asks it at most once (syncStatusOnce).
 let renderSeq=0;
 const syncStatusOnce=()=>{if(syncStatusOnce.seq!==renderSeq||!syncStatusOnce.v){syncStatusOnce.v=window.StayLogSync.status();syncStatusOnce.seq=renderSeq;}return syncStatusOnce.v;};
-const myAccess=()=>{if(!stayActive())return null;const a=window.StayLogSync.access();return (a&&a.me)||null;};
+const myAccess=()=>{if(!inNewModel())return null;const a=window.StayLogSync.access();return (a&&a.me)||null;};
 const isOwner=()=>{const m=myAccess();return !m||m.role==='owner';};
 const can=perm=>{const m=myAccess();return !m||m.role==='owner'||!!(m.permissions&&m.permissions[perm]);};
 const stayDataKey=()=>{const m=window.StayLogSync.model();return `staylog_stay_data:${m.user}:${m.account}`;};
 function saveData(d){
-  if(stayActive()){
+  if(inNewModel()){
     // IndexedDB stores a structured clone of its own: no JSON copy needed.
     idbSet(stayDataKey(),d).catch(()=>{});
     try{window.StayLogSync.save();}catch{}
@@ -133,7 +137,7 @@ function formChangedNote(kind,id){
   sheet.insertBefore(note,sheet.children[1]||null);
 }
 window.STAYLOG_REPLACE_DATA=d=>{
-  if(!stayActive())return;
+  if(!inNewModel())return;
   const before=state.data;
   state.data=normalizeData(d);
   idbSet(stayDataKey(),state.data).catch(()=>{});
@@ -155,7 +159,7 @@ window.STAYLOG_CONFIRM_TOMBSTONE=({message})=>confirm(message);
 // exactly as it would for an expense typed by hand.
 window.STAYLOG_APPLY=fn=>{try{mutateData(fn);return true;}catch(e){return false;}};
 async function loadDataFromIDB(){
-  if(stayActive()){
+  if(inNewModel()){
     try{const d=await idbGet(stayDataKey());if(d&&d.properties)return normalizeData(d);}catch{}
     return{...defaultData,properties:[],bookings:[],expenses:[],staff:[],loans:[]};
   }
@@ -171,7 +175,7 @@ async function loadAuth(){
 // The PIN is kept as a salted PBKDF2 hash (v61). A PIN saved before then
 // ({pin}) still opens the app once and is converted on the spot.
 const PIN_ITER=150000;
-const b64=u=>btoa(String.fromCharCode(...new Uint8Array(u)));
+const b64=U.b64;
 async function pinHash(pin,salt,iter){
   const key=await crypto.subtle.importKey('raw',new TextEncoder().encode(String(pin)),'PBKDF2',false,['deriveBits']);
   const bits=await crypto.subtle.deriveBits({name:'PBKDF2',hash:'SHA-256',salt:Uint8Array.from(atob(salt),c=>c.charCodeAt(0)),iterations:iter},key,256);
@@ -196,7 +200,7 @@ async function checkPin(pin){
 }
 function saveAuth(a){try{localStorage.setItem(AUTH_KEY,JSON.stringify(a));}catch{} idbSet(AUTH_KEY,a).catch(()=>{});}
 // New ids are random UUIDs (v60): unique across phones and, later, accounts.
-function uid(){return (window.crypto&&crypto.randomUUID)?crypto.randomUUID():Date.now().toString(36)+Math.random().toString(36).slice(2);}
+const uid=U.newId;
 
 // ─── Formatters ───────────────────────────────────────────────────────────────
 const MONTH_NAMES=['January','February','March','April','May','June','July','August','September','October','November','December'];
@@ -224,7 +228,7 @@ const fmtDateLong=s=>s?new Date(s+'T00:00:00').toLocaleDateString('en-IN',{weekd
 const moneyDigits=n=>Number(n)%1?{minimumFractionDigits:2,maximumFractionDigits:2}:{};
 const fmtCur     =n=>curSym()+Number(n||0).toLocaleString(curCode()==='INR'?'en-IN':'en',moneyDigits(n||0));
 const diffDays   =(a,b)=>Math.max(0,Math.ceil((new Date(b)-new Date(a))/86400000));
-const isoOf      =d=>`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
+const isoOf      =U.localDay;
 const today      =()=>isoOf(new Date());          // local, not UTC
 const addDaysISO =(iso,n)=>{const d=new Date(iso+'T00:00:00');d.setDate(d.getDate()+n);return isoOf(d);};
 
@@ -256,7 +260,7 @@ function setState(p){
 // v74: nothing is changed on a read-only account (Postgres would refuse it anyway).
 function mutateData(fn){
   if(readOnly()){showToast((planState()||{}).reason||'This account is read-only.');return false;}
-  fn(state.data);if(!stayActive())repriceWages(state.data);saveData(state.data);render();
+  fn(state.data);if(!inNewModel())repriceWages(state.data);saveData(state.data);render();
 }
 
 // ─── Attendance wages ─────────────────────────────────────────────────────────
@@ -390,12 +394,6 @@ const STATUS_META={
 };
 function badge(status){const m=STATUS_META[status]||{label:status,bg:'var(--border-soft)',color:'var(--muted)'};return span({style:{background:m.bg,color:m.color,borderRadius:20,padding:'4px 11px',fontSize:12,fontWeight:600}},m.label);}
 
-// Expense paid badge
-function expPaidBadge(paid){
-  const m=paid?{label:'Paid',bg:'var(--accent-light)',color:'var(--accent)'}:{label:'Unpaid',bg:'var(--warn-light)',color:'var(--warn)'};
-  return span({style:{background:m.bg,color:m.color,borderRadius:20,padding:'3px 10px',fontSize:11,fontWeight:600}},m.label);
-}
-
 // ─── Modal ────────────────────────────────────────────────────────────────────
 function modal(title,contentFn){
   const overlay=div({style:{position:'fixed',inset:0,background:'var(--scrim)',zIndex:999,display:'flex',alignItems:'flex-end',justifyContent:'center',backdropFilter:'blur(2px)'},onClick:e=>{if(e.target===overlay)closeModal();}});
@@ -428,8 +426,7 @@ const FACEID_KEY='staylog_faceid', FACEID_RP='rakshitpoojari52975-arch.github.io
 let faceIdAvail=null;            // null until asked; then true / false
 let faceIdAuto=true;             // one automatic prompt per lock screen
 let faceIdBusy=null;             // the AbortController of a prompt in flight
-const b64uBytes=b=>btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
-const bytesB64u=s=>Uint8Array.from(atob(s.replace(/-/g,'+').replace(/_/g,'/')+'='.repeat((4-s.length%4)%4)),c=>c.charCodeAt(0));
+const b64uBytes=U.b64url, bytesB64u=U.unb64url;
 function faceIdId(){try{const v=JSON.parse(localStorage.getItem(FACEID_KEY)||'null');return v&&v.id||'';}catch(e){return '';}}
 function faceIdSet(id){try{id?localStorage.setItem(FACEID_KEY,JSON.stringify({id})):localStorage.removeItem(FACEID_KEY);}catch(e){}}
 const faceIdOn=()=>!!(faceIdAvail&&state.auth&&faceIdId());
@@ -681,16 +678,6 @@ function renderLoginScreen(){
   app.appendChild(wrap);
 }
 
-// ─── Prop filter chips ────────────────────────────────────────────────────────
-function propFilterChips(){
-  const{data,filterProp}=state;
-  if(data.properties.length<2)return null;
-  const row=div({style:{display:'flex',gap:6,marginTop:10,overflowX:'auto',paddingBottom:2,scrollbarWidth:'none'}});
-  const chip=(id,label)=>btn({style:{padding:'5px 14px',borderRadius:20,whiteSpace:'nowrap',border:`1.5px solid ${filterProp===id?'var(--accent)':'var(--border)'}`,background:filterProp===id?'var(--accent-light)':'var(--white)',color:filterProp===id?'var(--accent)':'var(--muted)',fontSize:13,fontWeight:filterProp===id?600:400},onClick:()=>setState({filterProp:id})},label);
-  row.appendChild(chip('all','All Properties'));
-  data.properties.forEach(p=>row.appendChild(chip(p.id,p.name)));
-  return row;
-}
 
 // ─── Header ───────────────────────────────────────────────────────────────────
 const CHIP={padding:'6px 11px',minHeight:34,borderRadius:20,border:'1px solid var(--border)',
@@ -792,56 +779,9 @@ function menuRow(icon,label,sub,onClick,danger){
   );
 }
 // ─── Appearance ───────────────────────────────────────────────────────────────
-// index.html sets the attribute before the first paint so the app never flashes
-// the wrong colour. The working copy lives HERE, though, and does not depend on
-// that script existing: index.html and app.js are uploaded separately, and a
-// control that silently does nothing because the other file is a version behind
-// is worse than no control at all.
-const THEME_KEY='staylog_theme';
-function getTheme(){
-  if(window.getTheme&&window.getTheme!==getTheme){try{return window.getTheme();}catch(e){}}
-  try{return localStorage.getItem(THEME_KEY)||'system';}catch(e){return 'system';}
-}
-function applyTheme(t){
-  ensureDarkTokens();
-  const root=document.documentElement;
-  if(t==='light'||t==='dark')root.setAttribute('data-theme',t);
-  else root.removeAttribute('data-theme');
-  const dark=t==='dark'||(t==='system'&&window.matchMedia('(prefers-color-scheme: dark)').matches);
-  document.querySelectorAll('meta[name="theme-color"]').forEach((m,i)=>{
-    if(t==='system'){
-      m.setAttribute('media','(prefers-color-scheme: '+(i===0?'light':'dark')+')');
-      m.setAttribute('content',i===0?'#F5F1E8':'#16180F');
-    }else{
-      m.removeAttribute('media');
-      m.setAttribute('content',dark?'#16180F':'#F5F1E8');
-    }
-  });
-}
-function setTheme(t){
-  try{localStorage.setItem(THEME_KEY,t);}catch(e){}
-  applyTheme(t);
-}
-// If the stylesheet in index.html predates the toggle, :root[data-theme="dark"]
-// matches nothing and setting the attribute changes no colour. Rather than
-// leave a dead button, test for it once and supply the rule if it is missing.
-let _darkChecked=false;
-function ensureDarkTokens(){
-  if(_darkChecked)return; _darkChecked=true;
-  const root=document.documentElement, had=root.getAttribute('data-theme');
-  const read=()=>getComputedStyle(root).getPropertyValue('--cream').trim().toLowerCase();
-  try{
-    const light=read();
-    root.setAttribute('data-theme','dark');
-    const dark=read();
-    if(had===null)root.removeAttribute('data-theme'); else root.setAttribute('data-theme',had);
-    if(dark&&dark!==light)return;                 // the stylesheet already handles it
-  }catch(e){ return; }
-  const st=document.createElement('style');
-  st.id='staylog-dark-fallback';
-  st.textContent=':root[data-theme="dark"]{color-scheme: dark;--cream:       #16180F;--white:       #1E2118;--surface-2:   #23261B;--border:      #2F3324;--border-soft: #262A1E;--text:        #F0ECDF;--text-mid:    #CFCBBB;--muted:       #948F7C;--light:       #7C7768;--accent:      #7CC49A;--accent-hov:  #94D3AD;--accent-light:#20301F;--accent-line: #2C4430;--accent-mid:  #5FA97F;--on-accent:   #14170F;--gold:        #D8AC5B;--gold-light:  #2E2718;--gold-line:   #45391F;--danger:      #E58479;--danger-light:#33201D;--danger-line: #4A2E29;--warn:        #E0A45C;--warn-light:  #2F2718;--warn-line:   #46381F;--info:        #86C9AE;--info-light:  #1D2E28;--shadow: 0 1px 2px rgba(0,0,0,.4), 0 8px 26px rgba(0,0,0,.32);--shadow-sm: 0 1px 2px rgba(0,0,0,.35);--shadow-lift: 0 -6px 30px rgba(0,0,0,.5);--scrim: rgba(0,0,0,.55);--nav-glass: rgba(30,33,24,.14);--nav-active: rgba(52,58,42,.22);--nav-line: rgba(255,255,255,.18);--nav-rim: rgba(255,255,255,.10);--nav-shadow: 0 8px 30px rgba(0,0,0,.55), 0 1px 3px rgba(0,0,0,.4);--nav-ink: #E6E2D4;--nav-active-ink: var(--accent);}';
-  document.head.appendChild(st);
-}
+// getTheme / applyTheme / setTheme are index.html's (it sets the theme before
+// the first paint). Since v44 the worker fetches the app's files together,
+// fresh, so app.js no longer keeps a second copy or a fallback stylesheet.
 const THEMES=[['system','device-mobile','Phone'],['light','sun','Light'],['dark','moon','Dark']];
 function themeRow(){
   const cur=getTheme();
@@ -883,21 +823,20 @@ const PUSH_ALERTS=[
   ['arrivals','Guests arriving tomorrow','9 AM, ready to send the arrival message'],
   ['balances','Balance due at check-out tomorrow','9 AM · guests who pay you directly',()=>can('see_money')],
   ['stale','Changes not sent from a phone in 2 days','9 AM'],
-  ['syncConflict','A change to look at','When your change and another device’s clash',()=>stayActive()],
+  ['syncConflict','A change to look at','When your change and another device’s clash',()=>inNewModel()],
   ['backup','No encrypted backup in 3 days','9 AM · owners',()=>isOwner()],
 ];
 const pushAlertsForMe=()=>PUSH_ALERTS.filter(a=>!a[3]||a[3]());
 const pushUI={sub:null,checked:false,busy:false,msg:'',msgBad:false,prefs:null,prefsErr:''};
-const isIOS=()=>/iPad|iPhone|iPod/.test(navigator.userAgent)||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1);
+const isIOS=U.isIOS;
 const isStandalone=()=>navigator.standalone===true||
   !!(window.matchMedia&&window.matchMedia('(display-mode: standalone)').matches);
 // What to call this device in "On for this …" (v70: was "this device" off iOS, read "this this device").
-const deviceName=()=>/iPad/.test(navigator.userAgent)?'iPad':isIOS()?'iPhone':/Android/.test(navigator.userAgent)?'phone':'device';
+const deviceName=U.deviceWord;
 function vapidKeyBytes(){
   const s=String((window.STAYLOG_CLOUD||{}).vapidPublicKey||'').trim();
   if(!s)return null;
-  const b=atob(s.replace(/-/g,'+').replace(/_/g,'/')+'='.repeat((4-s.length%4)%4));
-  return Uint8Array.from(b,c=>c.charCodeAt(0));
+  return U.unb64url(s);
 }
 // A Home Screen app is resumed, not reloaded, so the cloud-config.js it
 // loaded can predate the key being added. When the key is blank, read the
@@ -1079,7 +1018,7 @@ async function openStay(o){
   if(!b&&window.StayLogCloud){
     setState({tab:'bookings',bookingFilter:'all',filterProp:'all',modal:null,editItem:null,stayHint:'Fetching the new booking…'});
     try{
-      await (stayActive()?window.StayLogSync.sync({manual:true}):window.StayLogCloud.checkIn(true));
+      await (inNewModel()?window.StayLogSync.sync({manual:true}):window.StayLogCloud.checkIn(true));
       for(let i=0;i<60&&window.StayLogCloud.status().pushing;i++)await new Promise(r=>setTimeout(r,250));
     }catch(e){}
     b=findStay(o);
@@ -1127,7 +1066,7 @@ function applyPendingOpen(){
   if(!o)return;
   if(o.n)inboxMarkRead([o.n]);     // the push's own inbox row: tapping the phone's notification reads it
   if(o.open==='menu'||o.open==='cloud'||o.open==='backup'){setState({modal:o.open,editItem:null});return;}
-  if(o.open==='account'){setState({modal:stayActive()&&isOwner()?'account':'menu',editItem:null});return;}
+  if(o.open==='account'){setState({modal:inNewModel()&&isOwner()?'account':'menu',editItem:null});return;}
   if(o.open==='stay'){openStay(o);return;}
   const b=state.data.bookings.find(x=>x.id===o.open);
   if(!b){setState({tab:'bookings',modal:null,editItem:null});return;}
@@ -1213,12 +1152,12 @@ function inboxDone(r){
     return {done:D.expenses.some(e=>e.id===exp),label:'Recorded'};
   }
   // v69: a phone's own alerts. Its changes sent, or nothing left to look at, on this phone.
-  if((m=/^stale:([^:]+):\d{4}-\d{2}-\d{2}$/.exec(k))&&stayActive()){
+  if((m=/^stale:([^:]+):\d{4}-\d{2}-\d{2}$/.exec(k))&&inNewModel()){
     const st=syncStatusOnce();
     return {done:m[1]!==lsDevice()||!st.outbox,label:'Cleared'};
   }
   if((m=/^conflict:([^:]+):/.exec(k))){
-    const st=stayActive()?syncStatusOnce():null;
+    const st=inNewModel()?syncStatusOnce():null;
     return {done:!st||m[1]!==lsDevice()||!(st.conflicts||[]).length,label:'Cleared'};
   }
   if(/^stale:/.test(k))return {done:(Date.parse(cloudStatus().lastSync)||0)>at,label:'Cleared'};
@@ -1515,7 +1454,7 @@ async function followModel(){
   if(moving||!C||!Y)return;
   const st=C.status();
   if(!st.signedIn||!st.model)return;
-  if(st.model==='public'&&stayActive()){
+  if(st.model==='public'&&inNewModel()){
     moving=true;
     try{
       const keep=JSON.parse(JSON.stringify(state.data));
@@ -1527,7 +1466,7 @@ async function followModel(){
     }finally{moving=false;}
     return;
   }
-  if(st.model==='stay'&&!stayActive()){
+  if(st.model==='stay'&&!inNewModel()){
     moving=true;
     try{
       const list=await Y.memberships();
@@ -1553,18 +1492,19 @@ function renderMenuModal(){
       ()=>setState({modal:'inbox'}));})(),
     isOwner()?menuRow('plus','Add property','Rooms, base tariff and location',()=>setState({modal:'addProp',editItem:null})):null,
     // The team (v65): members, invites, a manager's properties and permissions.
-    stayActive()&&isOwner()?menuRow('users','Team','Managers, the properties they hold and what they may do',()=>setState({modal:'team'})):null,
+    inNewModel()&&isOwner()?menuRow('users','Team','Managers, the properties they hold and what they may do',()=>setState({modal:'team'})):null,
     // v71: the account's own settings, and (a platform admin only) new owners.
-    stayActive()&&isOwner()?menuRow('building','Account settings','Business name, time zone, currency, who pays you directly',()=>setState({modal:'account'})):null,
-    stayActive()&&isOwner()?menuRow('file-export','Export everything','All your data as files — always available',()=>setState({modal:'exportAll'})):null,
-    stayActive()&&window.StayLogSync.access().platformAdmin?menuRow('building-community','All accounts','Plans, trials and status — no guest data',()=>{adm.list=null;adm.err='';setState({modal:'admin'});}):null,
-    stayActive()&&window.StayLogSync.access().platformAdmin?menuRow('user-plus','Invite a new owner','A link for someone to open their own StayLog account',()=>setState({modal:'owners'})):null,
-    // The only backup there is: encrypted on this phone (backup.js). There is no
-    // plain export — a readable file would carry guest names, phone and ID numbers.
+    inNewModel()&&isOwner()?menuRow('building','Account settings','Business name, time zone, currency, who pays you directly',()=>setState({modal:'account'})):null,
+    inNewModel()&&isOwner()?menuRow('file-export','Export everything','All your data as files — always available',()=>setState({modal:'exportAll'})):null,
+    inNewModel()&&window.StayLogSync.access().platformAdmin?menuRow('building-community','All accounts','Plans, trials and status — no guest data',()=>{adm.list=null;adm.err='';setState({modal:'admin'});}):null,
+    inNewModel()&&window.StayLogSync.access().platformAdmin?menuRow('user-plus','Invite a new owner','A link for someone to open their own StayLog account',()=>setState({modal:'owners'})):null,
+    // The only backup: encrypted on this phone (backup.js). The one readable
+    // file is Export everything (owner, behind the PIN, v74), which is not a
+    // backup and cannot be restored.
     isOwner()?menuRow('lock','Encrypted backup',bkSubtitle(),openBackupPanel):null,
     isOwner()?menuRow('list-check','Inventory','Counts and totals on this phone — screenshot before the move',()=>setState({modal:'inventory'})):null,
     // Phase 3: shown only while the old model is live and 05-migrate.sql has run.
-    (!stayActive()&&cloudStatus().signedIn&&cloudStatus().model==='public')
+    (!inNewModel()&&cloudStatus().signedIn&&cloudStatus().model==='public')
       ?menuRow('cloud','Move to the new system','Copy, compare, then switch — nothing changes until you say so',()=>setState({modal:'move'})):null,
     menuRow('cloud','Cloud sync',cloudMenuSub(),()=>setState({modal:'cloud'})),
     menuRow('file-text','Terms, privacy and contact','How data is handled, and the grievance contact',()=>setState({modal:'legal'})),
@@ -1575,7 +1515,7 @@ function renderMenuModal(){
     notificationsSection(),
     themeRow(),
     div({style:{height:6}}),
-    faceIdAvail&&state.auth?menuRow('face-id','Unlock with Face ID',faceIdId()?'On · the PIN still works':'Off · uses this iPhone’s Face ID',
+    faceIdAvail&&state.auth?menuRow('face-id','Unlock with Face ID',faceIdId()?'On · the PIN still works':`Off · uses this ${deviceName()}’s Face ID`,
       ()=>setState({modal:'faceId'})):null,
     menuRow('lock','Lock app','Ask for the PIN again',lockApp,true),
     div({style:{textAlign:'center',fontSize:11.5,color:'var(--muted)',padding:'14px 0 2px',
@@ -1608,7 +1548,7 @@ async function loadTeam(){
 const inviteLink=code=>`${location.origin}${location.pathname}#join=${code}`;
 async function shareInvite(code,label){
   const url=inviteLink(code);
-  const text=`${label?label+', y':'Y'}ou're invited to help manage our homestay on StayLog. Open this link on your phone to join (it works once, for 7 days): ${url}`;
+  const text=`${label?label+', y':'Y'}ou're invited to help manage ${(acctSettings()||{}).name||'our homestay'} on StayLog. Open this link on your phone to join (it works once, for 7 days): ${url}`;
   if(navigator.share){try{await navigator.share({text});return;}catch(e){if(e&&e.name==='AbortError')return;}}
   try{await navigator.clipboard.writeText(url);showToast('Invite link copied');}catch(e){tm.link=url;render();}
 }
@@ -1733,7 +1673,7 @@ function renderJoinModal(){
           :{action:'accept',accepted:true,code:joinCode,name:name.value.trim(),email:email.value.trim(),password:pass.value});
         if(!signedIn)await C.signIn(email.value.trim(),pass.value);
         done();closeModal();
-        if(stayActive()){Y.switchAccount(r.account);state.data=await loadDataFromIDB();Y.start();}
+        if(inNewModel()){Y.switchAccount(r.account);state.data=await loadDataFromIDB();Y.start();}
         else{await C.refreshModel();await followModel();}
         showToast(`Welcome to the team${r.business?' at '+r.business:''}`);render();
       }catch(e){jn.busy=false;jn.err=e.message||String(e);render();}
@@ -1858,7 +1798,7 @@ function renderStartModal(){
         const r=await Y.joinCall(body);
         if(!signedIn)await C.signIn(email.value.trim(),pass.value);
         done();closeModal();
-        if(stayActive()){Y.switchAccount(r.account);state.data=await loadDataFromIDB();Y.start();}
+        if(inNewModel()){Y.switchAccount(r.account);state.data=await loadDataFromIDB();Y.start();}
         else{await C.refreshModel();await followModel();}
         showToast(`Welcome to StayLog${r.business?', '+r.business:''}`);render();
         // v75: an email that has had a free trial before opens without one
@@ -2048,7 +1988,7 @@ function guideSteps(){
 }
 function guideCard(){
   const S0=acctSettings();
-  if(!stayActive()||!isOwner()||!S0||S0.migrated_from)return null;
+  if(!inNewModel()||!isOwner()||!S0||S0.migrated_from)return null;
   const acct=window.StayLogSync.model().account;
   try{if(localStorage.getItem(GUIDE_KEY+acct))return null;}catch(e){}
   const steps=guideSteps(), left=steps.filter(x=>!x[3]).length;
@@ -2089,7 +2029,19 @@ function planBanner(){
 }
 
 // The plan in Account settings.
-const PLAN_NAMES={trial:'Free trial',starter:'Starter — 1 property',pro:'Pro — up to 5 properties',owner:'Owner (no billing)'};
+const PLAN_BASE={trial:'Free trial',starter:'Starter',pro:'Pro',owner:'Owner (no billing)'};
+// v81: a paid plan's property limit is data — the account's own allowance, or
+// stay.plans as last read (billing or admin) — never written in the code.
+function planLimit(plan,allowed){
+  if(plan==='trial'||plan==='owner')return null;
+  if(allowed!=null)return Number(allowed);
+  const r=[...(bl.plans||[]),...(adm.plans||[])].find(x=>x.plan===plan&&x.properties_allowed!=null);
+  return r?Number(r.properties_allowed):null;
+}
+function planName(plan,allowed){
+  const b=PLAN_BASE[plan]||plan, n=planLimit(plan,allowed);
+  return n==null?b:`${b} — ${n===1?'1 property':`up to ${n} properties`}`;
+}
 const STATUS_NAMES={trialing:'On trial',active:'Active',past_due:'Payment due',expired:'Ended — read-only',cancelled:'Cancelled — read-only'};
 function planSection(){
   const p=planState();
@@ -2097,7 +2049,7 @@ function planSection(){
   const w=div({'data-plan':'1',style:{display:'flex',flexDirection:'column',gap:6,padding:'4px 0 10px',borderBottom:'1px solid var(--border-soft)'}});
   const row=(k,v,attr)=>div({style:{display:'flex',justifyContent:'space-between',gap:10,fontSize:13.5}},span({style:{color:'var(--muted)'}},k),span({[attr||'data-x']:'1',style:{fontWeight:600,textAlign:'right'}},v));
   w.appendChild(div({className:'label'},'Your plan'));
-  w.appendChild(row('Plan',PLAN_NAMES[p.plan]||p.plan,'data-plan-name'));
+  w.appendChild(row('Plan',planName(p.plan,p.properties_allowed),'data-plan-name'));
   w.appendChild(row('Status',STATUS_NAMES[p.status]||p.status,'data-plan-status'));
   if(p.status==='trialing'&&p.trial_ends_at)w.appendChild(row('Trial ends',fmtDate(isoOf(new Date(p.trial_ends_at)))));
   if(p.current_period_end&&p.plan!=='owner')w.appendChild(row(p.status==='active'?'Renews':'Paid until',fmtDate(isoOf(new Date(p.current_period_end)))));
@@ -2318,7 +2270,7 @@ function renderExportModal(){
       b.disabled=true;
       try{const how=await deliverExport();if(how!=='cancelled'){
         // v77: the export goes in the account's activity log (counts only)
-        if(window.StayLogSync&&window.StayLogSync.logEvent&&stayActive()){const D=state.data;window.StayLogSync.logEvent('export_everything',{bookings:D.bookings.length,expenses:D.expenses.length,staff:D.staff.length,loans:D.loans.length});}
+        if(window.StayLogSync&&window.StayLogSync.logEvent&&inNewModel()){const D=state.data;window.StayLogSync.logEvent('export_everything',{bookings:D.bookings.length,expenses:D.expenses.length,staff:D.staff.length,loans:D.loans.length});}
         closeModal();showToast(how==='shared'?'Export ready':'Export downloaded');}else b.disabled=false;}
       catch(err){b.disabled=false;msg.textContent='Could not export — '+(err.message||err);}
     }},'Export'));
@@ -2428,7 +2380,7 @@ function renderAdminModal(){
       card.appendChild(div({style:{display:'flex',justifyContent:'space-between',gap:8}},div({style:{fontWeight:700,fontSize:14}},`${a.name} · ${a.code}`),
         div({style:{fontSize:12,fontWeight:700,color:a.can_write?'var(--accent)':'var(--danger)'}},a.can_write?'Can write':'Read-only')));
       card.appendChild(div({style:{fontSize:12.5,color:'var(--muted)',lineHeight:1.5,marginTop:2}},
-        [`${PLAN_NAMES[a.plan]||a.plan} · ${STATUS_NAMES[a.status]||a.status}`,
+        [`${planName(a.plan,a.properties_allowed)} · ${STATUS_NAMES[a.status]||a.status}`,
          a.trial_ends_at&&a.plan==='trial'?`trial ends ${fmtDate(isoOf(new Date(a.trial_ends_at)))}`:'',
          `${a.properties} propert${a.properties===1?'y':'ies'}${a.properties_allowed!=null?' of '+a.properties_allowed:''}`,
          a.owner?`owner ${a.owner}`:'',
@@ -2444,7 +2396,7 @@ function renderAdminModal(){
         if(a.plan==='trial')row.appendChild(btn({className:'btn-ghost btn-sm','data-admin-extend':a.id,disabled:adm.busy,
           onClick:()=>act(()=>window.StayLogSync.admin.extendTrial(a.id,7),'Trial extended by 7 days')},'Extend trial 7 days'));
         ['starter','pro','owner'].forEach(pl=>row.appendChild(btn({className:'btn-ghost btn-sm',[`data-admin-plan-${pl}`]:a.id,disabled:adm.busy||a.plan===pl,
-          onClick:()=>{if(confirm(`Set ${a.name} to ${PLAN_NAMES[pl]}?${pl==='owner'?' It will never expire and never be billed.':''}`))act(()=>window.StayLogSync.admin.setPlan(a.id,pl),'Plan set');}},
+          onClick:()=>{if(confirm(`Set ${a.name} to ${planName(pl)}?${pl==='owner'?' It will never expire and never be billed.':''}`))act(()=>window.StayLogSync.admin.setPlan(a.id,pl),'Plan set');}},
           pl==='owner'?'Comp (owner)':pl[0].toUpperCase()+pl.slice(1))));
         row.appendChild(btn({className:'btn-ghost btn-sm','data-admin-cancel':a.id,disabled:adm.busy||!a.can_write,style:{color:'var(--danger)'},
           onClick:()=>{if(confirm(`Cancel ${a.name}? It becomes read-only now. Nothing is deleted.`))act(()=>window.StayLogSync.admin.cancel(a.id),'Cancelled');}},'Cancel'));
@@ -2747,7 +2699,8 @@ const clashesFor=b=>(state._clashes||{})[b.id]||[];
 // Nights a platform can still sell, from the last calendar check (cloud.js
 // coverageGaps). Read once per render; cancelled and past stays never count.
 // A gap dismissed with "Closed on <platform>" is kept on the booking
-// (gapClosed, phone and backup only — not in MIRROR), for these dates only:
+// (gapClosed: in the new model a column of the booking, gap_closed; the old
+// model never sent it), for these dates only:
 // move the stay and the warning comes back.
 const stayDatesKey=b=>`${b.checkIn}|${b.checkOut}`;
 const gapDismissed=(b,platform)=>!!(b.gapClosed&&b.gapClosed[platform]===stayDatesKey(b));
@@ -2911,7 +2864,6 @@ function houseRulesOf(prop){
 }
 const houseNotesOf=prop=>textBlocks(prop&&prop.houseNotes);
 const welcomeOf=prop=>String((prop&&prop.welcomeText)||'').trim()?String(prop.welcomeText).replace(/\r/g,''):DEFAULT_WELCOME;
-const homeName=prop=>(prop&&prop.name)||'our homestay';
 const HomeName=prop=>(prop&&prop.name)||'Our homestay';
 const ID_LABELS={Aadhaar:'Aadhaar Card',Passport:'Passport',DrivingLicense:'Driving Licence',
   VoterID:'Voter ID',PAN:'PAN Card',Other:'ID Proof'};
@@ -3251,7 +3203,7 @@ function nextReceiptNo(d,prop,iso){
 // same stay must hand the guest the same number as the first time.
 function ensureReceiptNo(b){
   if(b.receiptNo)return b.receiptNo;
-  if(stayActive())return null;          // in the new model only the server numbers receipts (stayReceiptNo)
+  if(inNewModel())return null;          // in the new model only the server numbers receipts (stayReceiptNo)
   const iso=today();
   const prop=state.data.properties.find(p=>p.id===b.propertyId);
   let no=null;
@@ -3518,7 +3470,7 @@ function receiptGuard(b){
 // transaction (stay.issue_receipt), so two devices never hand out the same
 // one. Needs the internet the first time a booking gets its receipt.
 async function stayReceiptNo(b){
-  if(!stayActive()||b.receiptNo)return true;
+  if(!inNewModel()||b.receiptNo)return true;
   try{
     const r=await window.StayLogSync.issueReceipt(b.id);
     mutateData(d=>{const row=(d.bookings||[]).find(x=>x.id===b.id);if(row){row.receiptNo=r.receiptNo;row.receiptOn=r.receiptOn;}});
@@ -3529,11 +3481,6 @@ async function stayReceiptNo(b){
       (err&&err.message&&!/fetch|network/i.test(err.message)?'\n\n'+err.message:''));
     return false;
   }
-}
-async function downloadReceipt(b){
-  if(!receiptGuard(b))return;
-  if(!(await stayReceiptNo(b)))return;
-  try{ (await buildReceiptPDF(b)).save(receiptFileName(b)); }catch(err){ pdfError(err); }
 }
 async function shareReceipt(b){
   if(!receiptGuard(b))return;
@@ -3683,12 +3630,6 @@ function sendMessage(b,kind){
   markMsgSent(b.id,kind);
 }
 
-function openWhatsApp(b){
-  const num=waNumber(b.phone);
-  if(!num){alert('This booking has no usable phone number. Add one with the country code and try again.');return;}
-  window.open(`https://wa.me/${num}?text=${encodeURIComponent(whatsappText(b))}`,'_blank');
-  markMsgSent(b.id,'confirm');
-}
 async function shareConfirmation(b){
   let blob;
   try{ blob=await confirmationBlob(b); }catch(err){ pdfError(err); return; }
@@ -3875,7 +3816,7 @@ function fmtAgo(iso){
   return fmtDate(iso.slice(0,10));
 }
 function cloudMenuSub(){
-  if(stayActive()){
+  if(inNewModel()){
     const y=window.StayLogSync.status(), c=cloudStatus();
     if(!c.signedIn)return 'Not signed in — changes wait on this phone';
     if(!navigator.onLine)return y.outbox?`Offline · ${y.outbox} change${y.outbox===1?'':'s'} waiting`:'Offline';
@@ -3954,7 +3895,7 @@ function icalFeedReport(f,stats,log){
     sw.disabled=true;
     try{ await window.StayLogCloud.setFeedConnected(f.id,!on);
       // the still-open check is worked out at each sync: run one now
-      await (stayActive()?window.StayLogSync.sync({manual:true}):window.StayLogCloud.push(state.data,{manual:true})).catch(()=>{});
+      await (inNewModel()?window.StayLogSync.sync({manual:true}):window.StayLogCloud.push(state.data,{manual:true})).catch(()=>{});
       render(); }
     catch(err){ sw.disabled=false; alert(err.message||String(err)); }
   });
@@ -4092,7 +4033,7 @@ function replaceWithBackup(fresh){
   idbSet('staylog_before_restore',JSON.parse(JSON.stringify(state.data))).catch(()=>{});
   const d=normalizeData(fresh);
   d.bookings.forEach(b=>{if(imgs[b.id])b.idProofImage=imgs[b.id];});
-  state.data=d;if(!stayActive())repriceWages(state.data);saveData(state.data);
+  state.data=d;if(!inNewModel())repriceWages(state.data);saveData(state.data);
 }
 function bkSubtitle(){
   const b=bkStatus();
@@ -4157,7 +4098,7 @@ function renderBackupModal(){
         const c=BK()._counts(r.data);
         if(!confirm(`Replace everything on this phone with the backup of ${bkWhen(r.createdAt)}?\n\n${c.bookings} bookings, ${c.expenses} expenses, ${c.loans} loans.`)){bkSay('Nothing was changed.');return;}
         replaceWithBackup(r.data);
-        if(window.StayLogSync&&window.StayLogSync.logEvent&&stayActive())window.StayLogSync.logEvent('backup_restored',{bookings:c.bookings,expenses:c.expenses,loans:c.loans});   // v77: audit log
+        if(window.StayLogSync&&window.StayLogSync.logEvent&&inNewModel())window.StayLogSync.logEvent('backup_restored',{bookings:c.bookings,expenses:c.expenses,loans:c.loans});   // v77: audit log
         bk.view='';bkSay(`Restored the backup of ${bkWhen(r.createdAt)}: ${c.bookings} bookings, ${c.expenses} expenses, ${c.loans} loans.`);
       },false));
       wrap.lastChild.className='btn-danger';
@@ -4174,7 +4115,7 @@ function renderBackupModal(){
         bkWork('Re-encrypting…');
         try{ const r=await BK().changePassphrase(cur.value,p1.value,p2.value,state.data);
           bk.view='';bk.list=null;
-          if(window.StayLogSync&&window.StayLogSync.logEvent&&stayActive())window.StayLogSync.logEvent('backup_passphrase_changed',{rewritten:r.rewritten});   // v77: audit log
+          if(window.StayLogSync&&window.StayLogSync.logEvent&&inNewModel())window.StayLogSync.logEvent('backup_passphrase_changed',{rewritten:r.rewritten});   // v77: audit log
           bkSay(`Passphrase changed. ${r.rewritten+1} backup${r.rewritten?'s':''} now open with the new one`+
             (r.kept?`; ${r.kept} older could not be rewritten and still open with the old one until they expire.`:'.'));
         }catch(e){bkSay(e.message||String(e),true);}
@@ -4325,7 +4266,7 @@ function renderStaySyncModal(){
 }
 
 function renderCloudModal(){
-  if(stayActive()&&cloudStatus().signedIn)return renderStaySyncModal();
+  if(inNewModel()&&cloudStatus().signedIn)return renderStaySyncModal();
   const content=()=>{
     const wrap=div({style:{display:'flex',flexDirection:'column',gap:11}});
     const s=cloudStatus();
@@ -4788,7 +4729,7 @@ function renderDashboard(){
 
   // ── Her marks waiting for a rate (new model, v64): the server holds a mark
   // with no daily wage (or utensil rate) set and makes the line once it is.
-  if(stayActive()){
+  if(inNewModel()){
     const held=(window.StayLogSync.heldMarks()||[]);
     const by={};
     held.forEach(m=>{(by[m.staff_id]=by[m.staff_id]||{attendance:0,utensils:0})[m.kind]++;});
@@ -5226,7 +5167,7 @@ function addMonthsISO(iso,n){
   const [y,m,d]=iso.split('-').map(Number);
   const t=new Date(y,m-1+n,1);
   const lastDay=new Date(t.getFullYear(),t.getMonth()+1,0).getDate();
-  return `${t.getFullYear()}-${String(t.getMonth()+1).padStart(2,'0')}-${String(Math.min(d,lastDay)).padStart(2,'0')}`;
+  return isoOf(new Date(t.getFullYear(),t.getMonth(),Math.min(d,lastDay)));
 }
 
 function loanRepaid(loan){return round2((loan.repayments||[]).reduce((s,r)=>s+Number(r.amount||0),0));}
@@ -5420,7 +5361,7 @@ function renderLoans(){
 // staff-login Edge Function. Old model: nothing here (logins were made in SQL).
 const sl={loaded:false,loading:false,err:'',logins:[],code:'',ownerName:''};
 async function loadStaffLogins(force){
-  if(!stayActive()||sl.loading||(sl.loaded&&!force))return;
+  if(!inNewModel()||sl.loading||(sl.loaded&&!force))return;
   sl.loading=true;
   try{Object.assign(sl,await window.StayLogSync.staffLogins(),{err:'',loaded:true});}
   catch(e){sl.err=e.message||String(e);sl.loaded=true;}
@@ -5428,7 +5369,7 @@ async function loadStaffLogins(force){
   if(state.tab==='loans')render();
 }
 function staffLoginLine(s){
-  if(!stayActive())return null;
+  if(!inNewModel())return null;
   if(!sl.loaded){loadStaffLogins();return null;}
   const l=sl.logins.find(x=>x.staff_id===s.id);
   const line=div({'data-staff-login':s.id,style:{fontSize:12,color:'var(--muted)',marginTop:4,display:'flex',flexWrap:'wrap',gap:6,alignItems:'center'}});
@@ -5488,7 +5429,7 @@ function staffPanel(){
     div({style:{fontWeight:600,fontSize:14}},`Staff (${data.staff.length})`),
     btn({className:'btn-ghost btn-sm',style:{padding:'5px 11px'},onClick:()=>setState({modal:'addStaff',editItem:null})},ico('plus',{style:{marginRight:4,fontSize:13}}),'Add')
   ));
-  if(stayActive()&&sl.loaded&&!sl.err){
+  if(inNewModel()&&sl.loaded&&!sl.err){
     card.appendChild(div({'data-owner-name':'1',style:{fontSize:12,color:'var(--muted)',marginBottom:10,display:'flex',gap:6,alignItems:'center',flexWrap:'wrap'}},
       span({},sl.ownerName?`The staff page says “Ask ${sl.ownerName} if you’re stuck”.`:'The staff page does not know your name yet.'),
       btn({className:'btn-ghost btn-sm',style:{padding:'3px 9px',fontSize:12},onClick:async()=>{
@@ -6226,7 +6167,7 @@ function renderPropertyModal(){
     const arr=area('arrivalInstructions','Arrival instructions — how to get in, and how to recognise the house',4);
     arr.setAttribute('data-arrival-instructions','1'); wrap.appendChild(arr);
     wrap.appendChild(div({style:{fontSize:11.5,color:'var(--muted)',marginTop:-6,lineHeight:1.45}},
-      stayActive()
+      inNewModel()
         ? 'Sent in the arrival message. Stored encrypted with your property: only you and your managers can read it.'
         : 'Sent in the arrival message. Kept on this phone and in your encrypted backup only.'));
     const wifi=div({style:{display:'grid',gridTemplateColumns:'1fr 1fr',gap:10}});
@@ -6241,7 +6182,7 @@ function renderPropertyModal(){
     wrap.appendChild(heading('Payment details'));
     wrap.appendChild(div({style:{fontSize:12,color:'var(--muted)',lineHeight:1.5,marginTop:-4}},
       'Sent to Direct and Booking.com guests who still owe a balance — never to Airbnb or other platforms that collect payment themselves. '+
-      (stayActive()?'Stored encrypted with your property, never in the app\u2019s code.':'Stored with your property, never in the app\u2019s code.')));
+      (inNewModel()?'Stored encrypted with your property, never in the app\u2019s code.':'Stored with your property, never in the app\u2019s code.')));
     const upiRow=div({style:{display:'grid',gridTemplateColumns:'1fr 1fr',gap:10}});
     const upiInp=field('upiId','UPI ID (name@bank)'); upiInp.setAttribute('data-pay','upiId');
     upiInp.autocapitalize='none'; upiInp.spellcheck=false;
@@ -6735,7 +6676,7 @@ function render(){
   if(state.loggedIn&&joinCode&&!state.modal)state.modal='join';
   if(state.loggedIn&&startCode&&!state.modal)state.modal='start';
   // v73: Terms / Privacy not yet accepted in their current version: ask once per open.
-  if(state.loggedIn&&!state.modal&&!legalAsked&&stayActive()){
+  if(state.loggedIn&&!state.modal&&!legalAsked&&inNewModel()){
     const Y=window.StayLogSync;
     if(Y.legalPending&&Y.legalPending().length){legalAsked=true;state.modal='legalAccept';}
   }
@@ -6811,7 +6752,7 @@ Promise.all([loadDataFromIDB(),loadAuth(),checkFaceId()]).then(([data,auth])=>{
   // Once at every start, so unpaid days made before checkout-day wages (or
   // while this phone was closed) are priced by the same rule as new ones.
   // Old model only: in the new model wages are priced on the server.
-  if(!stayActive()&&repriceWages(state.data))saveData(state.data);
+  if(!inNewModel()&&repriceWages(state.data))saveData(state.data);
   render();
   if(window.StayLogCloud){
     // One listener for the cloud's changes: the panels, the retired strip,
@@ -6837,7 +6778,7 @@ Promise.all([loadDataFromIDB(),loadAuth(),checkFaceId()]).then(([data,auth])=>{
         // Signed out there is nothing to follow (a sign-in does it later).
         if(session){await window.StayLogCloud.refreshModel();await followModel();}
         resubscribeQuietly();refreshInbox();
-        if(stayActive()){window.StayLogSync.start();return;}
+        if(inNewModel()){window.StayLogSync.start();return;}
         return window.StayLogCloud.checkIn&&window.StayLogCloud.checkIn(true);})
       .catch(()=>{});
     if(window.StayLogSync)window.StayLogSync.onChange(()=>{if(state.modal==='cloud'||state.modal==='menu')render();});
@@ -6868,7 +6809,7 @@ function onReturn(){
   const now=Date.now();
   if(now-lastReturn<1000)return;
   lastReturn=now;
-  try{if(stayActive())window.StayLogSync.sync();else if(window.StayLogCloud&&window.StayLogCloud.checkIn)window.StayLogCloud.checkIn();}catch(e){}
+  try{if(inNewModel())window.StayLogSync.sync();else if(window.StayLogCloud&&window.StayLogCloud.checkIn)window.StayLogCloud.checkIn();}catch(e){}
   setTimeout(checkSwMatch,SW_CHECK_DELAY);
   if(now-lastResub<60000)return;
   lastResub=now; resubscribeQuietly(); refreshInbox();

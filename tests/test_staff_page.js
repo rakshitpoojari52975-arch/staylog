@@ -67,7 +67,7 @@ const STUB = (o) => `(function(){window.__calls=[];window.__tries=[];
   console.log('\n— nothing written in the page —');
   { const src = fs.readFileSync(path.join(ROOT, 'staff.js'), 'utf8') + fs.readFileSync(path.join(ROOT, 'staff.html'), 'utf8');
     ok('no business, owner or staff name in staff.js / staff.html', !/Raaya|Rakshit|Laxmi|Lakshmi/.test(src), (src.match(/Raaya|Rakshit|Laxmi|Lakshmi/g) || []));
-    ok('the page version moved', /PAGE_VERSION = 'v15/.test(src)); }
+    ok('the page version moved', /PAGE_VERSION = 'v16/.test(src)); }
 
   console.log('\n— signing in —');
   { const { ctx, page, errs } = await open();
@@ -133,7 +133,8 @@ const STUB = (o) => `(function(){window.__calls=[];window.__tries=[];
     ({ page } = await open({ session: 'u-ravi', standing: null, profile: null }, ctx));
     const t = await page.locator('body').innerText();
     ok('another login on the same phone never sees her wages', !/₹1,500|₹4,000|Lakshmi/.test(t), t.slice(0, 300));
-    ok('the old shared copy is gone', await page.evaluate(() => localStorage.getItem('rv_staff_cache')) === null);
+    ok('the old shared copy (rv_staff_cache, cleared on every phone since v64) is never read', !/\bold\b/.test(t)
+      && !/rv_staff_cache/.test(require('fs').readFileSync(require('path').join(__dirname, '..', 'staff.js'), 'utf8')));
     await ctx.close(); }
 
   console.log('\n— an older database —');

@@ -27,12 +27,7 @@
   const subtle = () => crypto.subtle;
 
   // ── bytes ⇄ base64 ─────────────────────────────────────────────────────────
-  function b64(buf) {
-    const u = new Uint8Array(buf); let s = '';
-    for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000));
-    return btoa(s);
-  }
-  const unb64 = s => Uint8Array.from(atob(String(s || '')), c => c.charCodeAt(0));
+  const { b64, unb64 } = window.StayLogUtil;
   const random = n => crypto.getRandomValues(new Uint8Array(n));
 
   // ── the key, on this phone only ────────────────────────────────────────────
@@ -139,7 +134,7 @@
     if (!C || !C.status().signedIn) throw new Error('Sign in to Cloud sync first');
     const c = await C.client(), owner = C.status().userId;
     // In the new model (v62) backups live in stay.backups, by account.
-    const acct = (window.StayLogSync && window.StayLogSync.isActive()) ? window.StayLogSync.model().account : null;
+    const acct = window.StayLogUtil.inNewModel();
     return { c, owner, acct, B: () => acct ? c.schema('stay').from('backups') : c.from('backups'),
       col: acct ? 'account_id' : 'owner_id', who: acct || owner };
   }

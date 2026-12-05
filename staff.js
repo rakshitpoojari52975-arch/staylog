@@ -16,8 +16,7 @@
 const CFG = window.STAYLOG_CLOUD || {};
 const STAFF_DOMAIN = 'staff.staylog.invalid';
 const CODE_KEY = 'staylog_staff_code', PROP_KEY = 'staylog_staff_prop';
-const OLD_CACHE_KEY = 'rv_staff_cache';
-const PAGE_VERSION = 'v15 · 27 Nov 2026';
+const PAGE_VERSION = 'v16 · 29 Nov 2026';
 
 const MONTH_SHORT = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
 const DAYS = ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
@@ -71,7 +70,6 @@ function client() {
 const cacheKey = () => session && session.user ? 'staylog_staff_cache:' + session.user.id : null;
 const cacheGet = () => { try { const k = cacheKey(); return k ? JSON.parse(localStorage.getItem(k)) : null; } catch { return null; } };
 const cacheSet = v => { try { const k = cacheKey(); if (k) localStorage.setItem(k, JSON.stringify(v)); } catch {} };
-try { localStorage.removeItem(OLD_CACHE_KEY); } catch {}
 const lsGet = k => { try { return localStorage.getItem(k) || ''; } catch { return ''; } };
 const lsSet = (k, v) => { try { v ? localStorage.setItem(k, v) : localStorage.removeItem(k); } catch {} };
 // Names from the data, with plain words when there are none yet.

@@ -67,7 +67,7 @@ const MODEL = { mode: 'stay', user: 'u1', account: 'acct-1' };
 
   console.log('\n— a sync while a form is open —');
   { const { ctx, page, errs } = await open({ stay: true });
-    ok('the new model is on', await page.evaluate(() => stayActive()));
+    ok('the new model is on', await page.evaluate(() => !!inNewModel()));
     await page.evaluate(() => setState({ tab: 'bookings', modal: 'addBooking', editItem: state.data.bookings.find(b => b.id === 'b1') }));
     await guestInput(page).fill('Ananya S. (typed)');
     await page.locator('[data-booking-notes]').fill('Arriving late, half typed');
@@ -159,7 +159,7 @@ const MODEL = { mode: 'stay', user: 'u1', account: 'acct-1' };
     const { ctx, page, errs } = await open({ stay });
     const n = await page.evaluate(async () => {
       let syncs = 0;
-      if (stayActive()) { const Y = window.StayLogSync, real = Y.sync; Y.sync = () => { syncs++; }; }
+      if (inNewModel()) { const Y = window.StayLogSync, real = Y.sync; Y.sync = () => { syncs++; }; }
       else { const C = window.StayLogCloud; C.checkIn = () => { syncs++; }; }
       lastReturn = 0;
       window.dispatchEvent(new Event('focus')); document.dispatchEvent(new Event('visibilitychange'));
