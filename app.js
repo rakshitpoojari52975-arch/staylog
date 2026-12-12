@@ -8,7 +8,7 @@
 // ─── Build ────────────────────────────────────────────────────────────────────
 // Bump BOTH of these together. This date sat at 28 Sept through a dozen
 // releases and was read, reasonably, as proof the upload had not landed.
-const APP_VERSION='v84', APP_BUILT='12 Dec 2026';
+const APP_VERSION='v85', APP_BUILT='12 Dec 2026';
 // The CACHE_NAME of the sw.js released with this app.js. Every release bumps
 // APP_VERSION and CACHE_NAME together, so one is derived from the other rather
 // than being a fourth thing to forget; the tests fail if they ever disagree.
@@ -6504,7 +6504,7 @@ function renderBookingModal(){
   const isEdit=!!editItem;
   // v74: a new booking goes only to a property that is not read-only on the plan
   const bookable=data.properties.filter(p=>!pausedProp(p.id)||(isEdit&&editItem.propertyId===p.id));
-  const f=isEdit?{...editItem}:{propertyId:bookable[0]?.id||'',guestName:'',phone:'',checkIn:'',checkOut:'',guests:1,totalAmount:'',paid:'',source:'Direct',status:'confirmed',notes:'',idProofType:'',idProofNumber:'',idProofImage:''};
+  const f=isEdit?{...editItem}:{propertyId:bookable[0]?.id||'',guestName:'',phone:'',checkIn:'',checkOut:'',guests:1,totalAmount:'',paid:'',source:'Direct',status:'confirmed',notes:'',idProofType:'',idProofNumber:''};
   const content=()=>{
     const wrap=div({style:{display:'flex',flexDirection:'column',gap:11}});
     const propSel=h('select');
@@ -6606,36 +6606,15 @@ function renderBookingModal(){
     const idHint=div({'data-aadhaar-hint':'1',style:{fontSize:11.5,color:'var(--muted)',lineHeight:1.45}},'For Aadhaar, only the last 4 digits are kept — never the full number.');
     wrap.appendChild(idHint);
 
-    // Image upload + preview
-    const imgPreviewWrap=div({style:{display:'flex',flexDirection:'column',gap:8}});
-    const imgPreview=div({style:{display:f.idProofImage?'block':'none'}});
+    // v85: no new ID photos. One taken before stays on this phone (viewable,
+    // removable) until the old-model clean-up; it never leaves the phone.
     if(f.idProofImage){
-      const imgEl=h('img',{src:f.idProofImage,style:{width:'100%',maxHeight:'180px',objectFit:'contain',borderRadius:8,border:'1px solid var(--border)'}});
-      imgPreview.appendChild(imgEl);
-      imgPreview.appendChild(btn({style:{marginTop:6,background:'var(--danger-light)',color:'var(--danger)',border:'1.5px solid var(--danger-line)',borderRadius:'var(--radius-sm)',padding:'5px 12px',fontSize:12,fontWeight:600,cursor:'pointer',width:'100%'},onClick:()=>{f.idProofImage='';imgPreview.style.display='none';uploadBtn.style.display='flex';}},'Remove photo'));
+      const oldPhoto=div({'data-old-id-photo':'1',style:{display:'flex',flexDirection:'column',gap:6}});
+      oldPhoto.appendChild(h('img',{src:f.idProofImage,style:{width:'100%',maxHeight:'180px',objectFit:'contain',borderRadius:8,border:'1px solid var(--border)'}}));
+      oldPhoto.appendChild(div({style:{fontSize:11.5,color:'var(--muted)',lineHeight:1.45}},'An ID photo taken earlier, kept on this phone only. New photos can no longer be attached.'));
+      oldPhoto.appendChild(btn({'data-remove-id-photo':'1',style:{background:'var(--danger-light)',color:'var(--danger)',border:'1.5px solid var(--danger-line)',borderRadius:'var(--radius-sm)',padding:'5px 12px',fontSize:12,fontWeight:600,cursor:'pointer',width:'100%'},onClick:()=>{f.idProofImage='';oldPhoto.remove();}},'Remove photo'));
+      wrap.appendChild(oldPhoto);
     }
-    const uploadBtn=div({style:{display:f.idProofImage?'none':'flex',alignItems:'center',justifyContent:'center',gap:8,background:'var(--cream)',border:'2px dashed var(--border)',borderRadius:'var(--radius-sm)',padding:'14px',cursor:'pointer',color:'var(--muted)',fontSize:13,fontWeight:500}});
-    uploadBtn.appendChild(ico('camera',{style:{fontSize:18}}));
-    uploadBtn.appendChild(document.createTextNode('Attach ID photo'));
-    const fileInp=h('input',{type:'file',accept:'image/*',style:{display:'none'}});
-    fileInp.addEventListener('change',e=>{
-      const file=e.target.files[0];if(!file)return;
-      if(file.size>5*1024*1024){alert('Image too large. Please use an image under 5 MB.');return;}
-      const reader=new FileReader();
-      reader.onload=ev=>{
-        f.idProofImage=ev.target.result;
-        imgPreview.innerHTML='';
-        const imgEl=h('img',{src:f.idProofImage,style:{width:'100%',maxHeight:'180px',objectFit:'contain',borderRadius:8,border:'1px solid var(--border)'}});
-        imgPreview.appendChild(imgEl);
-        imgPreview.appendChild(btn({style:{marginTop:6,background:'var(--danger-light)',color:'var(--danger)',border:'1.5px solid var(--danger-line)',borderRadius:'var(--radius-sm)',padding:'5px 12px',fontSize:12,fontWeight:600,cursor:'pointer',width:'100%'},onClick:()=>{f.idProofImage='';imgPreview.style.display='none';uploadBtn.style.display='flex';}},'Remove photo'));
-        imgPreview.style.display='block';
-        uploadBtn.style.display='none';
-      };
-      reader.readAsDataURL(file);
-    });
-    uploadBtn.addEventListener('click',()=>fileInp.click());
-    imgPreviewWrap.appendChild(uploadBtn);imgPreviewWrap.appendChild(imgPreview);imgPreviewWrap.appendChild(fileInp);
-    wrap.appendChild(imgPreviewWrap);
 
     wrap.appendChild(btn({className:'btn-primary',style:{marginTop:8,width:'100%'},onClick:()=>{
       if(!f.guestName||!f.checkIn||!f.checkOut||!f.propertyId)return;
