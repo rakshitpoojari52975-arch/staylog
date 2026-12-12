@@ -37,6 +37,9 @@ const NEW = { id: 'p2', name: 'Sea View Cottage', location: 'Malpe', rooms: 2 };
     await ctx.route('**vendor/supabase.umd.js', r => r.abort());
     const page = await ctx.newPage(); const errs = [], dialogs = [];
     page.on('pageerror', e => errs.push(e.message)); page.on('dialog', async d => { dialogs.push(d.message()); await d.accept(); });
+    // The fixture's messages were made for a stay of 10–12 Dec 2026, seen before it
+    // began ("on 12 Dec 2026", not "today"): for those checks the page's clock is 20 Nov 2026.
+    if (o.clock) await page.clock.install({ time: new Date('2026-11-20T10:00:00+05:30') });
     if (data) await page.addInitScript(d => { if (!sessionStorage.getItem('__s')) { sessionStorage.setItem('__s', '1'); localStorage.setItem('staylog_v2', JSON.stringify(d)); } }, data);
     await page.goto(base + '/index.html');
     await page.waitForFunction(() => typeof state !== 'undefined' && !state._loading);
@@ -55,7 +58,7 @@ const NEW = { id: 'p2', name: 'Sea View Cottage', location: 'Malpe', rooms: 2 };
     ok('no "Raaya Vasyam" fallback left in the code', !/\|\|'Raaya[ -]Vasyam'/.test(app)); }
 
   console.log('\n— Raaya Vasyam\'s messages, word for word —');
-  { const { ctx, page, errs } = await open(data());
+  { const { ctx, page, errs } = await open(data(), { clock: true });
     const got = await page.evaluate(b => { state.data.bookings.push(b);
       return { stayText: stayText(b), arrivalText: arrivalText(b), confirmText: whatsappText(b), departureText: departureText({ ...b, status: 'checkedin' }),
         rules: houseRulesOf(state.data.properties[0]), notes: houseNotesOf(state.data.properties[0]) }; }, B);

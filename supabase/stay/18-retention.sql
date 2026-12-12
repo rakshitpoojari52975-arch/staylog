@@ -28,7 +28,7 @@
 alter table stay.accounts add column if not exists guest_retention_years integer not null default 3
   check (guest_retention_years between 1 and 8);
 alter table stay.bookings add column if not exists anonymised_at timestamptz;
-alter table stay.staff    add column if not exists anonymised_at timestamptz;
+alter table stay.staff add column if not exists anonymised_at timestamptz;
 
 -- The owner sets the period (row-level security already lets only the owner
 -- update the account). The activity log records the change.
