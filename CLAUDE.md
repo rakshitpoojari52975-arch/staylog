@@ -18,7 +18,8 @@ commands are in **`tests/README.md`**; SQL and Edge Function setup in
 has been live since the switch-over on 15 Nov 2026; trial and paid plans,
 billing, the audit log, support access and encrypted columns are built (v73–
 v79); v80–v82 were a clean-up; v83 is Stage 5a (retention and guests'
-rights); v84 is Stage 5b (deleting accounts); v85 removed the ID photo upload.
+rights); v84 is Stage 5b (deleting accounts); v85 removed the ID photo upload;
+v86 is the amount-filled UPI QR (the uploaded QR image retired).
 **Next: the clean-up items he approved (12 Dec 2026), one PR each:
 Export everything without Wi-Fi / bank / UPI / arrival instructions, personal
 data out of the repo (her full name, the old username, his address into
@@ -36,7 +37,9 @@ and the old staff address domain; the old sync in `cloud.js` (move
 `planIcal`, `coverageGaps` and `icalBookingId` out of it first); the
 Inventory and Move screens; `followModel`'s rollback branch; the old
 `renderCloudModal` body (extract its sign-in / invite panel first); the old
-local storage keys (`staylog_v2`, `staylog_main`); old-model-only hooks
+local storage keys (`staylog_v2`, `staylog_main`); the retired UPI QR image
+(`upiQr` on phones, `properties.upi_qr` / `upi_qr_enc` on the server: deleting
+them, the field or the column needs his written OK); old-model-only hooks
 (`repriceWages`, local receipt numbering); the `public.backups` fallback; the
 old branches of the Edge Functions. `public.app_status`, the `public.staff_*`
 wrappers her page calls and `public.owners` stay, or move into `stay`
@@ -304,10 +307,28 @@ at the property.
 booking, never reused; needs the internet the first time). The stamp states
 what is true: PAID, PART PAID (with balance) or UNPAID.
 
-**Payment details** (UPI ID, payee, QR, bank details) are property data,
+**Payment details** (UPI ID, payee, bank details) are property data,
 encrypted; sent only through `canAskForPayment(b)` (pays the house, not
 cancelled, balance > 0, details set). The UPI ID goes alone on its own line.
 PDFs and the QR go through `navigator.share` (`wa.me` cannot carry a file).
+
+**UPI QR: amount-filled, generated locally, no tr parameter; uploaded QR
+image retired (data kept until phase 10)** (v86). `bookingUpiLink(b)` is the
+one link: `upi://pay?pa&pn&am&cu=INR&tn`, each value `encodeURIComponent`,
+`am` = `balanceDue(b)` with 2 decimals, `tn` = "<receipt series> <receipt
+no>" or "<series> stay 14 Dec" (≤ 40); null for ₹0, no valid UPI ID
+(`UPI_ID_RE`), a non-INR account, a login without send_messages, or anything
+`canAskForPayment` refuses. Drawn by `vendor/qrcode.min.js` (medium error
+correction, 4-module quiet zone, ≥ 240 px on screen, `PDF_QR` ≥ 32 mm); the
+Send sheet's **UPI QR code** shares a PNG with the payment message as its
+text, **Show UPI QR** shows it full screen; the confirmation PDF and a PART
+PAID / UNPAID receipt carry it, a PAID receipt never. The property form's
+**Pay by UPI** checks the ID and has **Test QR** (₹1). The old image
+(`upiQr`) is phone-only (`LOCAL_ONLY`), never pulled (a pull drops
+`upi_qr` / `upi_qr_enc` before `open_rows`), pushed, backed up or exported;
+read once only by `readOldUpiQr` (`vendor/jsqr.min.js`) to offer "We found
+UPI ID … Use it?" in the form, filled only on **Use it**, saved only with
+Save. The repo scan refuses real bank handles, even as examples.
 
 **Bookings.** Cancelled, never deleted: Cancel (confirmed, Undo for 5 s) for
 confirmed and checked-in stays; checked-out ones show it disabled. Double

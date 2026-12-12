@@ -51,7 +51,7 @@
       ['arrivalInstructions', 'arrival_instructions', 'text'], ['houseRules', 'house_rules', 'textarr', true],
       ['houseNotes', 'house_notes', 'text'], ['welcomeText', 'welcome_text', 'text'],
       ['wifiName', 'wifi_name', 'text'], ['wifiPassword', 'wifi_password', 'text'],
-      ['upiId', 'upi_id', 'text'], ['upiPayee', 'upi_payee', 'text'], ['upiQr', 'upi_qr', 'text'],
+      ['upiId', 'upi_id', 'text'], ['upiPayee', 'upi_payee', 'text'],
       ['bankDetails', 'bank_details', 'text'], ['signature', 'signature', 'text'], ['signatureRatio', 'signature_ratio', 'num'],
       ['receiptPrefix', 'receipt_prefix', 'text'], ['cardPaymentLink', 'card_payment_link', 'text']],
     staff: [
@@ -84,7 +84,11 @@
       ['mode', 'mode', 'text', true], ['expenseId', 'expense_id', 'text'], ['note', 'note', 'text']],
   };
   // Phone-only: guest ID photos never leave the device (not even encrypted).
-  const LOCAL_ONLY = { bookings: ['idProofImage'] };
+  // v86: the old uploaded UPI QR image (upiQr) is retired: the QR is drawn on
+  // the phone from the UPI ID. A copy already on a phone stays there (and its
+  // encrypted column on the server stays as it is) until phase 10, but it is
+  // neither pulled nor pushed, nor ever put in `legacy`.
+  const LOCAL_ONLY = { bookings: ['idProofImage'], properties: ['upiQr'] };
   // v83 (18-retention.sql): once the server has anonymised a booking (its
   // years are up, or the owner erased the guest), the phone drops its ID
   // photo too — the server never had it, so only the phone can.
@@ -273,7 +277,7 @@
   // (<column>_enc). Rows are opened by stay.open_rows (for this login) before
   // the phone uses them; a cleared value goes up as "" (the server reads null
   // as "not sent").
-  const SEALED = { properties: ['wifi_password', 'bank_details', 'arrival_instructions', 'upi_id', 'upi_payee', 'upi_qr'],   // UPI: v79, 17-upi.sql
+  const SEALED = { properties: ['wifi_password', 'bank_details', 'arrival_instructions', 'upi_id', 'upi_payee'],   // UPI: v79, 17-upi.sql (upi_qr retired in v86)
     bookings: ['id_proof_number'] };
   async function openRows(table, rows) {
     const cols = SEALED[table];
@@ -295,6 +299,8 @@
         if (since) q = q.gt('updated_at', since);
         const { data, error } = await q.order('updated_at', { ascending: true }).order('id', { ascending: true }).range(from, from + 999);
         if (error) throw error;
+        // v86: the retired QR image is never opened or brought to the phone
+        if (table === 'properties') for (const r of data || []) { delete r.upi_qr; delete r.upi_qr_enc; }
         rows.push(...(await openRows(table, data || [])));
         if (!data || data.length < 1000) return rows;
       }
@@ -682,7 +688,7 @@
       }
       const item = clone(getItem(S.data, t, id));
       const local = getItem(now, t, id);
-      if (item && t === 'bookings' && !item.anonymisedAt) for (const f of LOCAL_ONLY.bookings) if (local && local[f] !== undefined) item[f] = local[f];
+      if (item && !(t === 'bookings' && item.anonymisedAt)) for (const f of LOCAL_ONLY[t] || []) if (local && local[f] !== undefined) item[f] = local[f];
       if (item && t === 'loans') item.repayments = (local && local.repayments) || item.repayments || [];
       if (canonical(item) === canonical(local)) continue;
       putItem(now, t, id, item, item && t === 'loan_repayments' ? loanOf(S.data, id) : null);

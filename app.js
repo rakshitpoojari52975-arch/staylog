@@ -8,7 +8,7 @@
 // ─── Build ────────────────────────────────────────────────────────────────────
 // Bump BOTH of these together. This date sat at 28 Sept through a dozen
 // releases and was read, reasonably, as proof the upload had not landed.
-const APP_VERSION='v85', APP_BUILT='12 Dec 2026';
+const APP_VERSION='v86', APP_BUILT='12 Dec 2026';
 // The CACHE_NAME of the sw.js released with this app.js. Every release bumps
 // APP_VERSION and CACHE_NAME together, so one is derived from the other rather
 // than being a fourth thing to forget; the tests fail if they ever disagree.
@@ -3196,6 +3196,15 @@ async function buildConfirmationPDF(b){
   doc.setDrawColor(120,170,142); doc.setLineWidth(.8); doc.line(M+CW/2,y+14,M+CW/2,y+48);
   y+=78;
 
+  // v86: the balance with its UPI QR, only for a guest who pays us and owes
+  const qr=await bookingQrDataUrl(b).catch(()=>null);
+  if(qr){
+    sectionLabel('Payment');
+    ensure(PDF_QR+40);
+    y+=pdfUpiPanel(doc,{x:M,y,w:CW,qr,due:balanceDue(b),payee:String(prop?.upiPayee||prop?.name||'').trim(),
+      fill:CREAM,ink:INK,grey:GREY,accent:GREEN})+18;
+  }
+
   // House notes
   sectionLabel('A few things to keep in mind');
   text('These are simple guidelines that keep the stay comfortable for you, for guests after you, and for our neighbours. We appreciate your thoughtfulness.',
@@ -3378,7 +3387,7 @@ function paymentBlock(b){
   if(prop.upiId){
     L.push('','*Pay by UPI* to this ID:',prop.upiId);
     if(prop.upiPayee)L.push(`Payee name: ${prop.upiPayee}`);
-    if(prop.upiQr)L.push('A QR code to scan follows in the next message.');
+    if(bookingUpiLink(b))L.push('A QR code to scan follows in the next message.');
   }
   if(prop.bankDetails)L.push('',prop.upiId?'*Or by bank transfer:*':'*Pay by bank transfer:*',String(prop.bankDetails).trim());
   return L;
@@ -3394,6 +3403,139 @@ function paymentRequestText(b){
   return L.join('\n');
 }
 const bookedVia = b => bookingSource(b)==='Direct' ? '' : bookingSource(b);
+
+// ─── UPI QR (v86) ─────────────────────────────────────────────────────────────
+// The QR is drawn on the phone from the property's UPI ID and payee name, with
+// the booking's balance filled in. A plain upi://pay link: no tr, mc or any
+// other merchant-only field. Nothing is fetched or sent to draw it.
+const UPI_ID_RE=/^[a-zA-Z0-9._-]{2,256}@[a-zA-Z][a-zA-Z0-9.-]{1,64}$/;
+const upiIdOk=v=>UPI_ID_RE.test(String(v||'').trim());
+// "<receipt series> <receipt no>" once a receipt is issued, else "<series> stay 14 Dec".
+function upiNote(b,prop){
+  const day=b&&b.checkIn?new Date(b.checkIn+'T00:00:00').toLocaleDateString('en-IN',{day:'numeric',month:'short'}):'';
+  const tail=b&&b.receiptNo?String(b.receiptNo):(day?'stay '+day:'');
+  return `${receiptPrefix(prop)} ${tail}`.trim().slice(0,40);
+}
+// null when there is nothing to pay or no valid UPI ID.
+function upiLink({upiId,payee,amount,note}){
+  const pa=String(upiId||'').trim(), am=Math.round(Number(amount)*100)/100;
+  if(!upiIdOk(pa)||!(am>0))return null;
+  const q=[['pa',pa],['pn',String(payee||'').trim()],['am',am.toFixed(2)],['cu','INR'],['tn',String(note||'').trim().slice(0,40)]];
+  return 'upi://pay?'+q.filter(([k,v])=>v!=='').map(([k,v])=>k+'='+encodeURIComponent(v)).join('&');
+}
+// The booking's QR link: only where a payment request may go (pays the house,
+// not cancelled, a balance), in rupees, with a UPI ID set, and only for a
+// login that may send guest messages (staff and such managers never see it).
+function bookingUpiLink(b){
+  if(!b||!can('send_messages')||!canAskForPayment(b)||curCode()!=='INR')return null;
+  const prop=state.data.properties.find(p=>p.id===b.propertyId);
+  if(!prop||!upiIdOk(prop.upiId))return null;
+  return upiLink({upiId:prop.upiId,payee:prop.upiPayee||prop.name,amount:balanceDue(b),note:upiNote(b,prop)});
+}
+const needsUpiId=b=>!!b&&canAskForPayment(b)&&curCode()==='INR'&&!bookingUpiLink(b);
+function loadVendor(src,ready){
+  if(ready())return Promise.resolve(ready());
+  loadVendor.p=loadVendor.p||{};
+  if(loadVendor.p[src])return loadVendor.p[src];
+  return loadVendor.p[src]=new Promise((res,rej)=>{
+    const s=document.createElement('script'); s.src=src;
+    s.onload=()=>ready()?res(ready()):rej(new Error('The QR maker did not start.'));
+    s.onerror=()=>{delete loadVendor.p[src];rej(new Error('The QR maker ('+src+') did not load. Reopen StayLog.'));};
+    document.head.appendChild(s);
+  });
+}
+const loadQrMaker=()=>loadVendor('./vendor/qrcode.min.js',()=>window.qrcode);
+const loadQrReader=()=>loadVendor('./vendor/jsqr.min.js',()=>window.jsQR);
+// A canvas: the QR (medium error correction) inside a white quiet zone of 4
+// modules, at `px` or more, with optional lines of text under it.
+async function upiQrCanvas(link,{px=720,lines=[]}={}){
+  const qrcode=await loadQrMaker();
+  const q=qrcode(0,'M'); q.addData(link,'Byte'); q.make();
+  const n=q.getModuleCount(), QZ=4, scale=Math.max(4,Math.ceil(px/(n+QZ*2))), side=(n+QZ*2)*scale;
+  const lh=Math.round(scale*2.4), textH=lines.length?lines.length*lh+scale*3:0;
+  const c=document.createElement('canvas'); c.width=side; c.height=side+textH;
+  const g=c.getContext('2d');
+  g.fillStyle='#fff'; g.fillRect(0,0,c.width,c.height);
+  g.fillStyle='#000';
+  for(let r=0;r<n;r++)for(let k=0;k<n;k++)if(q.isDark(r,k))g.fillRect((k+QZ)*scale,(r+QZ)*scale,scale,scale);
+  lines.forEach((t,i)=>{
+    g.fillStyle=i===0?'#1f2420':'#5c6157';
+    g.font=`${i===0?'700 ':''}${Math.round(lh*(i===0?0.8:0.62))}px -apple-system, "Segoe UI", Roboto, sans-serif`;
+    g.textAlign='center'; g.textBaseline='alphabetic';
+    g.fillText(String(t),side/2,side+scale+lh*(i+1)-Math.round(lh*0.25),side-scale*4);
+  });
+  return c;
+}
+const canvasBlob=c=>new Promise((res,rej)=>{
+  if(c.toBlob)c.toBlob(b=>b?res(b):rej(new Error('Could not make the QR image.')),'image/png');
+  else fetch(c.toDataURL('image/png')).then(r=>r.blob()).then(res,rej);
+});
+// Full screen, for a guest to scan from this phone. At least 240px wide.
+async function showUpiQr(link,{title='',sub=''}={}){
+  if(!link)return;
+  let c; try{ c=await upiQrCanvas(link,{px:720}); }catch(err){ alert(err.message||String(err)); return; }
+  document.querySelectorAll('[data-upi-qr-full]').forEach(x=>x.remove());
+  const close=()=>layer.remove();
+  const layer=div({'data-upi-qr-full':'1',style:{position:'fixed',inset:0,zIndex:9999,background:'#fff',color:'#1f2420',display:'flex',
+    flexDirection:'column',alignItems:'center',justifyContent:'center',gap:14,padding:'calc(var(--safe-top, 0px) + 20px) 16px 24px',overflowY:'auto'}});
+  if(title)layer.appendChild(div({style:{fontSize:22,fontWeight:800,textAlign:'center'}},title));
+  if(sub)layer.appendChild(div({style:{fontSize:14,color:'#5c6157',textAlign:'center',maxWidth:420}},sub));
+  layer.appendChild(h('img',{src:c.toDataURL('image/png'),alt:'UPI QR code','data-upi-qr-img':'1',
+    style:{width:'min(86vw, 420px)',minWidth:'240px',height:'auto',imageRendering:'pixelated'}}));
+  layer.appendChild(div({style:{fontSize:14,fontWeight:600}},'Scan with any UPI app'));
+  layer.appendChild(btn({className:'btn-primary','data-upi-qr-close':'1',style:{minWidth:160},onClick:close},'Close'));
+  document.body.appendChild(layer);
+}
+// The QR as a picture to share: the amount and payee written under it.
+async function bookingQrPng(b){
+  const link=bookingUpiLink(b); if(!link)return null;
+  const prop=state.data.properties.find(p=>p.id===b.propertyId);
+  const c=await upiQrCanvas(link,{px:720,lines:[`Pay ${fmtCur(balanceDue(b))}`,
+    String(prop.upiPayee||prop.name||'').trim(),'Scan with any UPI app']});
+  return { blob:await canvasBlob(c), link, name:`UPI-QR-${String(prop.name||'payment').replace(/[^A-Za-z0-9]+/g,'-')}.png` };
+}
+// For a PDF: a PNG data URL, QR and quiet zone only.
+async function bookingQrDataUrl(b){
+  const link=bookingUpiLink(b); if(!link)return null;
+  return (await upiQrCanvas(link,{px:600})).toDataURL('image/png');
+}
+// A PDF panel: the balance on the left, the QR (32 mm or more) beside it,
+// captioned. Returns its height. Built-in PDF fonts have no rupee sign.
+const PDF_QR=92;                                  // pt: 32.5 mm
+function pdfUpiPanel(doc,{x,y,w,qr,due,payee,fill,ink,grey,accent}){
+  const H=PDF_QR+28;
+  doc.setFillColor(...fill); doc.roundedRect(x,y,w,H,7,7,'F');
+  doc.setFont('helvetica','bold'); doc.setFontSize(7.5); doc.setTextColor(...grey);
+  doc.text('BALANCE DUE',x+16,y+24,{charSpace:1});
+  doc.setFont('helvetica','bold'); doc.setFontSize(19); doc.setTextColor(...accent);
+  doc.text(fmtCurPdf(due),x+16,y+48);
+  doc.setFont('helvetica','normal'); doc.setFontSize(9.5); doc.setTextColor(...ink);
+  const tw=w-PDF_QR-56;
+  doc.text(doc.splitTextToSize(`Pay by UPI${payee?' to '+payee:''}: scan the code with any UPI app. The amount is filled in.`,tw),x+16,y+68);
+  const qx=x+w-PDF_QR-16, qy=y+10;
+  doc.addImage(qr,'PNG',qx,qy,PDF_QR,PDF_QR);
+  doc.setFont('helvetica','bold'); doc.setFontSize(7.5); doc.setTextColor(...grey);
+  doc.text('Scan with any UPI app',qx+PDF_QR/2,qy+PDF_QR+11,{align:'center'});
+  return H;
+}
+
+// The one-time move from the old uploaded QR image: read on this phone only.
+// { pa, pn } when it is a upi://pay link, else null. Never saved by itself.
+async function readOldUpiQr(dataUrl){
+  try{
+    const jsQR=await loadQrReader();
+    const img=await new Promise((res,rej)=>{const i=new Image();i.onload=()=>res(i);i.onerror=rej;i.src=dataUrl;});
+    const c=document.createElement('canvas'); c.width=img.naturalWidth||img.width; c.height=img.naturalHeight||img.height;
+    const g=c.getContext('2d'); g.fillStyle='#fff'; g.fillRect(0,0,c.width,c.height); g.drawImage(img,0,0);
+    const r=jsQR(g.getImageData(0,0,c.width,c.height).data,c.width,c.height);
+    return parseUpiLink(r&&r.data);
+  }catch{ return null; }
+}
+function parseUpiLink(text){
+  const m=/^upi:\/\/pay\?(.*)$/i.exec(String(text||'').trim()); if(!m)return null;
+  const p=new URLSearchParams(m[1]), pa=String(p.get('pa')||'').trim();
+  return upiIdOk(pa)?{pa,pn:String(p.get('pn')||'').trim()}:null;
+}
 
 // Indian financial year, April to March: 4 Oct 2026 falls in 2026-27.
 function financialYear(iso){
@@ -3582,6 +3724,10 @@ async function buildReceiptPDF(b){
   }
   money('Amount received',paid,{bold:true,color:DEEP,size:13});
   if(due>0)money('Balance outstanding',due,{bold:true,color:RED,size:11});
+  // v86: a PART PAID or UNPAID receipt carries the balance's UPI QR; a paid one never
+  const qr=due>0?await bookingQrDataUrl(b).catch(()=>null):null;
+  if(qr){ y+=2; y+=pdfUpiPanel(doc,{x:M,y,w:CW,qr,due,payee:String(prop?.upiPayee||prop?.name||'').trim(),
+    fill:CREAM,ink:INK,grey:GREY,accent:RED})+8; }
 
   // ── The stamp ──────────────────────────────────────────────────────────────
   // Rotated by hand: the corners are computed rather than relying on a
@@ -3868,23 +4014,21 @@ async function shareConfirmation(b){
 
 
 // The UPI QR goes through the share sheet, as the PDFs do: a wa.me link cannot
-// carry a file. Same guard as the message, so it can never reach a guest who
-// does not pay us or owes nothing.
+// carry a file. v86: drawn here with the balance filled in, sent with the
+// payment message as its text. Same guard as the message, so it can never
+// reach a guest who does not pay us or owes nothing.
 async function sharePaymentQR(b){
-  if(!canAskForPayment(b))return;
-  const prop=state.data.properties.find(p=>p.id===b.propertyId);
-  if(!prop||!prop.upiQr)return;
-  let blob;
-  try{ blob=await (await fetch(prop.upiQr)).blob(); }
-  catch(err){ alert('Could not read the QR image. Upload it again in the property settings.'); return; }
-  const name=`UPI-QR-${String(prop.name||'payment').replace(/[^A-Za-z0-9]+/g,'-')}.png`;
-  const file=new File([blob],name,{type:blob.type||'image/png'});
+  let made;
+  try{ made=await bookingQrPng(b); }catch(err){ alert(err.message||'Could not make the QR code.'); return; }
+  if(!made)return;
+  const file=new File([made.blob],made.name,{type:'image/png'});
+  const text=paymentRequestText(b)||'';
   if(navigator.canShare&&navigator.canShare({files:[file]})){
-    try{ await navigator.share({files:[file],title:`Pay ${prop.upiPayee||prop.name||''}`.trim()}); }
+    try{ await navigator.share({files:[file],text}); markMsgSent(b.id,'payment'); }
     catch(err){ if(err&&err.name!=='AbortError')alert('Could not share the QR code: '+(err.message||err)); }
   } else {
     const a=document.createElement('a');
-    a.href=URL.createObjectURL(blob); a.download=name; a.click();
+    a.href=URL.createObjectURL(made.blob); a.download=made.name; a.click();
     setTimeout(()=>URL.revokeObjectURL(a.href),4000);
     alert('Your browser cannot open the share sheet, so the QR code has been saved to Files. Attach it from there in WhatsApp.');
   }
@@ -4250,10 +4394,12 @@ function bkWhen(iso){
 // never in it, so this phone's own are carried across by booking id, and what
 // was here is kept aside on the phone first (IndexedDB 'staylog_before_restore').
 function replaceWithBackup(fresh){
-  const imgs={};state.data.bookings.forEach(b=>{if(b.idProofImage)imgs[b.id]=b.idProofImage;});
+  const imgs={},qrs={};state.data.bookings.forEach(b=>{if(b.idProofImage)imgs[b.id]=b.idProofImage;});
+  (state.data.properties||[]).forEach(p=>{if(p.upiQr)qrs[p.id]=p.upiQr;});   // v86: the retired QR image, kept untouched
   idbSet('staylog_before_restore',JSON.parse(JSON.stringify(state.data))).catch(()=>{});
   const d=normalizeData(fresh);
   d.bookings.forEach(b=>{if(imgs[b.id])b.idProofImage=imgs[b.id];});
+  (d.properties||[]).forEach(p=>{if(qrs[p.id])p.upiQr=qrs[p.id];else delete p.upiQr;});
   state.data=d;if(!inNewModel())repriceWages(state.data);saveData(state.data);
 }
 function bkSubtitle(){
@@ -4797,9 +4943,17 @@ function renderSendModal(){
     }
 
     wrap.appendChild(div({className:'kicker',style:{marginTop:8,marginBottom:-2}},'Attachments'));
-    if(askable&&prop.upiQr)wrap.appendChild(btn({className:'btn-gold','data-pay-qr-share':'1',style:{width:'100%',justifyContent:'center',display:'flex',
-      alignItems:'center',gap:7,minHeight:46},onClick:()=>sharePaymentQR(b)},
-      ico('qrcode',{style:{fontSize:16}}),'UPI QR code'));
+    // v86: the QR, drawn with the balance filled in — shared as a picture with
+    // the payment message, or shown full screen for a guest at the house.
+    if(bookingUpiLink(b)){
+      const qrRow=div({style:{display:'flex',gap:8}});
+      qrRow.appendChild(btn({className:'btn-gold','data-pay-qr-share':'1',style:{flex:1,justifyContent:'center',display:'flex',
+        alignItems:'center',gap:7,minHeight:46},onClick:()=>sharePaymentQR(b)},
+        ico('qrcode',{style:{fontSize:16}}),'UPI QR code'));
+      qrRow.appendChild(btn({className:'btn-ghost','data-pay-qr-show':'1',style:{flexShrink:0,minHeight:46,padding:'0 14px'},
+        onClick:()=>showUpiQr(bookingUpiLink(b),{title:`Pay ${fmtCur(balanceDue(b))}`,sub:String(prop.upiPayee||prop.name||'').trim()})},'Show UPI QR'));
+      wrap.appendChild(qrRow);
+    } else if(needsUpiId(b))wrap.appendChild(hintLine('Add your UPI ID in Settings to send a QR the guest can scan with the amount filled in.'));
     wrap.appendChild(btn({className:'btn-gold',style:{width:'100%',justifyContent:'center',display:'flex',
       alignItems:'center',gap:7,minHeight:46},onClick:()=>shareConfirmation(b)},
       ico('file-text',{style:{fontSize:16}}),'Booking confirmation PDF'));
@@ -6307,38 +6461,11 @@ function renderRepaymentModal(){
   return modal('Record Repayment',content);
 }
 
-// A UPI ID: name@handle (checked here only; the old model's payment-details.sql, now in supabase/archive, had the same check).
-const UPI_ID_RE=/^[A-Za-z0-9._-]{2,}@[A-Za-z0-9.-]{2,}$/;
-// The QR is kept as a PNG data: URL (like the signature), scaled down so it
-// syncs quickly but stays sharp enough to scan. PNG, not JPEG: JPEG blurs the
-// square edges a scanner relies on.
-function prepareQrImage(file){
-  return new Promise((res,rej)=>{
-    if(!/^image\//.test(file.type||''))return rej(new Error('Choose an image of the QR code.'));
-    const r=new FileReader();
-    r.onerror=()=>rej(new Error('Could not read that image.'));
-    r.onload=()=>{
-      const img=new Image();
-      img.onerror=()=>rej(new Error('Could not read that image.'));
-      img.onload=()=>{
-        const max=640, k=Math.min(1,max/Math.max(img.width,img.height));
-        const c=document.createElement('canvas');
-        c.width=Math.max(1,Math.round(img.width*k)); c.height=Math.max(1,Math.round(img.height*k));
-        const g=c.getContext('2d'); g.imageSmoothingEnabled=false;
-        g.fillStyle='#fff'; g.fillRect(0,0,c.width,c.height); g.drawImage(img,0,0,c.width,c.height);
-        res(c.toDataURL('image/png'));
-      };
-      img.src=r.result;
-    };
-    r.readAsDataURL(file);
-  });
-}
-
 function renderPropertyModal(){
   const{editItem}=state; const isEdit=!!editItem;
   const f=isEdit?{...editItem}:{name:'',location:'',rooms:'',pricePerNight:'',description:'',
     mapsLink:'',arrivalInstructions:'',wifiName:'',wifiPassword:'',signature:'',signatureRatio:'',
-    upiId:'',upiPayee:'',upiQr:'',bankDetails:''};
+    upiId:'',upiPayee:'',bankDetails:''};
   const content=()=>{
     const wrap=div({style:{display:'flex',flexDirection:'column',gap:11}});
     const field=(k,ph,t)=>{const inp=h('input',{type:t||'text',placeholder:ph,value:f[k]||''});
@@ -6407,40 +6534,54 @@ function renderPropertyModal(){
     wrap.appendChild(div({style:{fontSize:12,color:'var(--muted)',lineHeight:1.5,marginTop:-4}},
       'Sent to Direct and Booking.com guests who still owe a balance — never to Airbnb or other platforms that collect payment themselves. '+
       (inNewModel()?'Stored encrypted with your property, never in the app\u2019s code.':'Stored with your property, never in the app\u2019s code.')));
-    const upiRow=div({style:{display:'grid',gridTemplateColumns:'1fr 1fr',gap:10}});
-    const upiInp=field('upiId','UPI ID (name@bank)'); upiInp.setAttribute('data-pay','upiId');
-    upiInp.autocapitalize='none'; upiInp.spellcheck=false;
-    const payeeInp=field('upiPayee','Payee name'); payeeInp.setAttribute('data-pay','upiPayee');
-    upiRow.appendChild(upiInp); upiRow.appendChild(payeeInp);
-    wrap.appendChild(upiRow);
+    // v86: Pay by UPI. The QR is drawn on the phone from these two fields, with
+    // the guest's balance filled in; the old uploaded QR image is retired.
+    const upiBox=div({'data-pay-upi':'1',style:{display:'flex',flexDirection:'column',gap:8,border:'1.5px solid var(--gold-line)',
+      borderRadius:'var(--radius-sm)',padding:'12px',background:'var(--gold-light)'}});
+    upiBox.appendChild(div({style:{fontSize:13.5,fontWeight:700,display:'flex',alignItems:'center',gap:6}},
+      ico('qrcode',{style:{fontSize:16,color:'var(--gold)'}}),'Pay by UPI'));
+    const upiInp=field('upiId','UPI ID (e.g. name@bank)'); upiInp.setAttribute('data-pay','upiId');
+    upiInp.autocapitalize='none'; upiInp.spellcheck=false; upiInp.inputMode='email';
+    const upiErr=div({'data-upi-error':'1',style:{display:'none',fontSize:12,color:'var(--danger)',fontWeight:600}},'This doesn\u2019t look like a UPI ID');
+    upiInp.addEventListener('input',()=>{upiErr.style.display='none';});
+    const payeeInp=field('upiPayee','Payee name (the name guests see)'); payeeInp.setAttribute('data-pay','upiPayee');
+    upiBox.appendChild(upiInp); upiBox.appendChild(upiErr); upiBox.appendChild(payeeInp);
+    upiBox.appendChild(div({style:{fontSize:11.5,color:'var(--muted)',lineHeight:1.45}},
+      'The Send sheet makes a QR with the guest\u2019s balance already filled in. Scan the test QR once to check the details.'));
+    upiBox.appendChild(btn({className:'btn-ghost btn-sm','data-upi-test':'1',style:{alignSelf:'flex-start'},onClick:()=>{
+      const id=String(f.upiId||'').trim();
+      if(!upiIdOk(id)){upiErr.style.display='block';upiInp.focus();return;}
+      showUpiQr(upiLink({upiId:id,payee:f.upiPayee||f.name,amount:1,note:'Test from StayLog'}),
+        {title:'Test QR · \u20b91',sub:`${String(f.upiPayee||f.name||'').trim()} · ${id}`});
+    }},ico('qrcode',{style:{marginRight:4,fontSize:14}}),'Test QR'));
+    // One-time move from the old QR image: read on this phone, never saved
+    // until the owner says so. The image itself is left where it is.
+    const oldQr=div({'data-upi-old':'1',style:{display:'none',fontSize:12.5,lineHeight:1.5}});
+    upiBox.appendChild(oldQr);
+    if(f.upiQr&&!String(f.upiId||'').trim()){
+      readOldUpiQr(f.upiQr).then(found=>{
+        oldQr.innerHTML='';oldQr.style.display='block';
+        if(!found||String(f.upiId||'').trim()){
+          if(!String(f.upiId||'').trim())oldQr.appendChild(div({'data-upi-type':'1',style:{color:'var(--danger)',fontWeight:600}},'Please type your UPI ID'));
+          return;
+        }
+        oldQr.appendChild(div({style:{fontWeight:600}},`We found UPI ID ${found.pa} in your old QR. Use it?`));
+        const row=div({style:{display:'flex',gap:8,marginTop:6}});
+        row.appendChild(btn({className:'btn-primary btn-sm','data-upi-use':'1',onClick:()=>{
+          f.upiId=found.pa; upiInp.value=found.pa;
+          if(found.pn&&!String(f.upiPayee||'').trim()){f.upiPayee=found.pn;payeeInp.value=found.pn;}
+          oldQr.innerHTML='';oldQr.appendChild(div({style:{color:'var(--muted)'}},'Filled in. Tap Save to keep it.'));
+        }},'Use it'));
+        row.appendChild(btn({className:'btn-ghost btn-sm','data-upi-skip':'1',onClick:()=>{
+          oldQr.innerHTML='';oldQr.appendChild(div({'data-upi-type':'1',style:{color:'var(--danger)',fontWeight:600}},'Please type your UPI ID'));
+        }},'No'));
+        oldQr.appendChild(row);
+      });
+    }
+    wrap.appendChild(upiBox);
     const bankTa=area('bankDetails','Bank details (optional) — account name, number, IFSC, bank',3);
     bankTa.setAttribute('data-pay','bankDetails');
     wrap.appendChild(bankTa);
-    const qrBox=div({'data-pay-qr':'1',style:{border:'1.5px solid var(--border)',borderRadius:'var(--radius-sm)',
-      padding:'12px',background:'var(--surface-2)'}});
-    const qrInput=h('input',{type:'file',accept:'image/*','data-pay-qr-input':'1',style:{display:'none'}});
-    function paintQr(){
-      qrBox.innerHTML='';
-      if(f.upiQr)qrBox.appendChild(h('img',{src:f.upiQr,alt:'UPI QR code',
-        style:{display:'block',maxWidth:'150px',maxHeight:'150px',margin:'0 auto 10px'}}));
-      else qrBox.appendChild(div({style:{fontSize:12.5,color:'var(--muted)',lineHeight:1.5,marginBottom:10,textAlign:'center'}},
-        'No UPI QR image (optional). With one set, the Send sheet offers it to share alongside the payment message.'));
-      const row=div({style:{display:'flex',gap:8,justifyContent:'center'}});
-      row.appendChild(btn({className:'btn-ghost btn-sm',onClick:()=>qrInput.click()},
-        ico('qrcode',{style:{marginRight:4,fontSize:14}}),f.upiQr?'Replace QR':'Upload QR'));
-      if(f.upiQr)row.appendChild(btn({className:'btn-danger btn-sm',onClick:()=>{f.upiQr='';paintQr();}},'Remove'));
-      qrBox.appendChild(row);
-    }
-    qrInput.addEventListener('change',async e=>{
-      const file=e.target.files&&e.target.files[0];
-      e.target.value='';
-      if(!file)return;
-      try{ f.upiQr=await prepareQrImage(file); paintQr(); }
-      catch(err){ alert(err.message||'Could not use that image.'); }
-    });
-    wrap.appendChild(qrInput);
-    paintQr();
-    wrap.appendChild(qrBox);
 
     // ── Signature ────────────────────────────────────────────────────────────
     wrap.appendChild(heading('Signature on receipts'));
@@ -6483,8 +6624,8 @@ function renderPropertyModal(){
     wrap.appendChild(btn({className:'btn-primary',style:{marginTop:4,width:'100%'},onClick:()=>{
       if(!f.name)return;
       f.upiId=String(f.upiId||'').trim(); f.upiPayee=String(f.upiPayee||'').trim();
-      // A mistyped UPI ID sends a guest's money nowhere: refuse it here (SQL refuses it too).
-      if(f.upiId&&!UPI_ID_RE.test(f.upiId)){alert('That UPI ID does not look right. It should look like name@bank.');return;}
+      // A mistyped UPI ID sends a guest's money nowhere: refused here, in place.
+      if(f.upiId&&!upiIdOk(f.upiId)){const e=document.querySelector('[data-upi-error]');if(e){e.style.display='block';e.scrollIntoView({block:'center'});}return;}
       // A receipt series is the property's own: letters and digits, and no
       // other property's (the server refuses a duplicate too).
       f.receiptPrefix=String(f.receiptPrefix||'').trim().toUpperCase();

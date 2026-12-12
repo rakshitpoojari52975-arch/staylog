@@ -21,7 +21,7 @@
    must never be served from a cache, so live data is now never even looked at
    here — it is not on the list. */
 
-const CACHE_NAME = 'staylog-v85';
+const CACHE_NAME = 'staylog-v86';
 
 const ASSETS = [
   './',
@@ -37,6 +37,8 @@ const ASSETS = [
   './staff.html',
   './staff.js',
   './vendor/jspdf.umd.min.js',
+  './vendor/qrcode.min.js',
+  './vendor/jsqr.min.js',
   'https://fonts.googleapis.com/css2?family=Prata&family=Manrope:wght@400;500;600;700&display=swap',
   'https://cdn.jsdelivr.net/npm/@tabler/icons-webfont@3.19.0/dist/tabler-icons.min.css',
 ];

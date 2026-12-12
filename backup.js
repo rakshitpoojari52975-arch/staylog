@@ -75,6 +75,7 @@
   function withoutPhotos(data) {
     const copy = JSON.parse(JSON.stringify(data || {}));
     (copy.bookings || []).forEach(b => { delete b.idProofImage; });
+    (copy.properties || []).forEach(p => { delete p.upiQr; });   // v86: the retired QR image stays on the phone
     return copy;
   }
   async function hashOf(text) { return b64(await subtle().digest('SHA-256', te.encode(text))); }
