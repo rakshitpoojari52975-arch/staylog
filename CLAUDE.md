@@ -18,8 +18,8 @@ commands are in **`tests/README.md`**; SQL and Edge Function setup in
 has been live since the switch-over on 15 Nov 2026; trial and paid plans,
 billing, the audit log, support access and encrypted columns are built (v73–
 v79); v80–v82 were a clean-up; v83 is Stage 5a (retention and guests'
-rights); v84 is Stage 5b (deleting accounts). **Next: the clean-up items he
-approved (12 Dec 2026), one PR each: remove the ID photo upload,
+rights); v84 is Stage 5b (deleting accounts); v85 removed the ID photo upload.
+**Next: the clean-up items he approved (12 Dec 2026), one PR each:
 Export everything without Wi-Fi / bank / UPI / arrival instructions, personal
 data out of the repo (her full name, the old username, his address into
 `platform_settings`; the business email waits for him), the plain-PIN fallback
@@ -57,7 +57,8 @@ before removing fallbacks for scripts already run.
   `cloud-config.js` holds only the public URL, publishable key and VAPID
   public key.
 - **Guest ID photographs (`idProofImage`) never leave the phone** — not in
-  any table, mapper, backup or export.
+  any table, mapper, backup or export. Since v85 none can be attached; a
+  photo taken before stays viewable and removable on its phone until phase 10.
 - **The service worker never caches live data** (§7).
 - **Her page reads only through SECURITY DEFINER functions** with fixed
   column lists; never grant her a base table.
