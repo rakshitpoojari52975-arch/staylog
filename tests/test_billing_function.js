@@ -54,6 +54,7 @@ function world(o = {}) {
       if (name === 'billing_prepare') return res(200, args.p_plan === null ? (o.cancelPrepare || { subscription: 'sub_A', status: 'active',
         cancel_at_period_end: false, current_period_end: '2026-12-21T00:00:00Z' }) : W.prepare);
       if (name === 'billing_sweep') return res(200, { trials_ended: 1, cancelled: 0, payment_due: 0, expired: 0 });
+      if (name === 'delete_confirmed') return res(200, { deleted: [{ account: 'acct-gone', rows: { bookings: 3 } }] });
       if (name === 'retention_run') return W.retentionFails ? res(500, { message: 'down' }) : res(200, { accounts: [{ account: A, bookings: 2, staff: 1 }] });
       return res(200, null);
     }
@@ -118,6 +119,8 @@ const run = async (W, r, env = ENV) => { console.log = (...a) => logs.push(a.joi
     ok('v83: then retention_run, its counts in the answer', W.rpc[2] && W.rpc[2].name === 'retention_run' && r.body.retention.run.accounts[0].bookings === 2, r.body);
     ok('…the logins it queued are deleted from Auth with the server\'s key, and leave the queue', W.authDeleted.join() === L1
       && !W.queue.some(q => q.user_id === L1) && r.body.retention.logins_deleted === 1, { deleted: W.authDeleted, queue: W.queue });
+    ok('v84: then delete_confirmed (accounts the admin confirmed), before the logins are deleted', W.rpc[3] && W.rpc[3].name === 'delete_confirmed'
+      && r.body.retention.accounts.deleted[0].account === 'acct-gone', W.rpc.map(x => x.name));
     ok('…one Auth would not delete stays queued for tomorrow, said in the answer', W.queue.some(q => q.user_id === L2) && r.body.retention.logins_left === 1);
     ok('…anything that is not an id is left alone', !W.authDeleted.includes('not-a-uuid')); }
   { const W = world({ retentionFails: true, queue: ['11111111-aaaa-4aaa-8aaa-000000000003'] });

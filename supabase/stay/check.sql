@@ -146,6 +146,11 @@ checks as (
                    and exists (select 1 from pg_trigger where tgname = 'a_keep_anonymised' and tgrelid = to_regclass('stay.bookings'))
               then 'ok' else 'not yet — run 18-retention.sql' end
   union all
+  -- 21. v84: deleting accounts (always confirmed by the platform admin)
+  select 'deleting accounts (19-deletion.sql)',
+         case when to_regprocedure('stay.delete_confirmed()') is not null and to_regprocedure('stay.deletion_queue()') is not null
+              then 'ok' else 'not yet — run 19-deletion.sql' end
+  union all
   -- 7. the old app's tables: kept (for a rollback, until phase 10), and
   --    read-only for the app since the switch-over (stay.cutover)
   select 'old table public.' || t,

@@ -45,7 +45,7 @@ const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { ...CORS, 'Content-Type': 'application/json' } });
 
 // The alert types, each with an on/off in notification_prefs. Missing = on.
-export const ALERTS = ['attendance', 'utensils', 'newBookings', 'arrivals', 'balances', 'stale', 'backup', 'syncConflict', 'trial'] as const;
+export const ALERTS = ['attendance', 'utensils', 'newBookings', 'arrivals', 'balances', 'stale', 'backup', 'syncConflict', 'trial', 'deletion'] as const;
 const STALE_DAYS = 2, BACKUP_DAYS = 3, INBOX_DAYS = 30, KEEP_LOG_DAYS = 60;
 // Who pays at the property (as in the app: paysUsDirectly). Others never get a
 // balance alert.
@@ -512,8 +512,35 @@ const timeIn = (iso: string, zone: string) => new Date(iso).toLocaleTimeString('
 export const money = (n: number, currency = 'INR') => currency === 'INR' ? rupees(n)
   : new Intl.NumberFormat('en-IN', { style: 'currency', currency, ...(Number(n) % 1 ? { minimumFractionDigits: 2 } : { maximumFractionDigits: 0 }) }).format(n);
 type Account = { id: string; name?: string; time_zone?: string; currency?: string; pays_directly_sources?: string[];
-  plan?: string; status?: string; trial_ends_at?: string | null };
+  plan?: string; status?: string; trial_ends_at?: string | null;
+  inactive_since?: string | null; deletion_requested_at?: string | null; deleted_at?: string | null };
 type Item = { key: string; alert: string; push: Push; need: Need };
+
+// v84 (19-deletion.sql): an account about to be deleted. Read-only accounts
+// get these too (and nothing else): they are the ones it is about. Owners
+// only; once per milestone; never plan owner or an account already deleted.
+//   expired or cancelled: at 150 days and at 173 (deleted at 180)
+//   asked for by its owner: in the last 7 days of the 30
+export function deletionPushes(a: Account, nowMs: number, readOnly: boolean): Item[] {
+  if (a.plan === 'owner' || a.deleted_at) return [];
+  const out: Item[] = [], day = (ms: number) => fmtDay(localParts(a.time_zone, ms).date);
+  const push = (key: string, dueMs: number, body: string): Item => ({ alert: 'deletion', key, need: { ownerOnly: true }, push: {
+    title: `Your StayLog account will be deleted on ${day(dueMs)}`, body, url: './#open=account', tag: 'deletion' } });
+  if (a.deletion_requested_at) {
+    const due = Date.parse(a.deletion_requested_at) + 30 * 86400e3;
+    if (due - nowMs <= 7 * 86400e3 && due > nowMs)
+      out.push(push(`deletion:${a.id}:asked:${a.deletion_requested_at.slice(0, 10)}`, due,
+        'As you asked. If that was a mistake, cancel it in Account settings before then.'));
+  }
+  if (a.inactive_since && readOnly) {                    // the 180-day clock runs only while it cannot be written
+    const since = Date.parse(a.inactive_since), days = Math.floor((nowMs - since) / 86400e3), due = since + 180 * 86400e3;
+    const step = days >= 173 ? 173 : days >= 150 ? 150 : 0;
+    if (step && due > nowMs)
+      out.push(push(`deletion:${a.id}:${step}:${a.inactive_since.slice(0, 10)}`, due,
+        `It has been read-only since ${day(since)}. Choose a plan in Account settings to keep it, or export everything first.`));
+  }
+  return out;
+}
 
 // One account's daily reminders, on its own date.
 export async function accountDaily(a: Account, d: ReturnType<typeof db>, nowMs: number): Promise<Item[]> {
@@ -596,7 +623,7 @@ export async function inPool<T, R>(items: T[], limit: number, deadlineAt: number
 }
 async function allAccounts(d: ReturnType<typeof db>): Promise<Account[]> {
   const out: Account[] = [];
-  const cols = 'id,name,time_zone,currency,pays_directly_sources,plan,status,trial_ends_at';
+  const cols = 'id,name,time_zone,currency,pays_directly_sources,plan,status,trial_ends_at,inactive_since,deletion_requested_at,deleted_at';
   for (let from = 0; ; from += 1000) {
     const page = await d.get(`accounts?select=${cols}&order=id&limit=1000&offset=${from}`) || [];
     out.push(...page);
@@ -656,11 +683,16 @@ export async function handle(req: Request, env: Env, fetchImpl: Fetch = fetch as
       const ro = await readOnlyOf(d, due.map(a => a.id));
       const skipped = due.filter(a => ro.has(a.id)).map(a => ({ account: a.id, reason: 'read_only' }));
       for (const x of skipped) console.log(`notify: account ${x.account} skipped — read-only (trial or plan ended)`);
-      due = due.filter(a => !ro.has(a.id));
       const report: unknown[] = [], failed: { account: string; error: string }[] = [];
+      // v84: a read-only account still hears that it is about to be deleted
+      for (const a of due.filter(a => ro.has(a.id))) {
+        try { for (const item of deletionPushes(a, nowMs, true)) report.push(...await toAll(a.id, item.key, item.alert, item.push, item.need)); }
+        catch (e) { const msg = (e as Error)?.message || String(e); console.log(`notify: account ${a.id} failed — ${msg}`); failed.push({ account: a.id, error: msg }); }
+      }
+      due = due.filter(a => !ro.has(a.id));
       await inPool(due, POOL, Infinity, () => nowMs, async a => {
         try {
-          for (const item of await accountDaily(a, d, nowMs)) report.push(...await toAll(a.id, item.key, item.alert, item.push, item.need));
+          for (const item of [...await accountDaily(a, d, nowMs), ...deletionPushes(a, nowMs, false)]) report.push(...await toAll(a.id, item.key, item.alert, item.push, item.need));
         } catch (e) {
           const msg = (e as Error)?.message || String(e);
           console.log(`notify: account ${a.id} failed — ${msg}`);

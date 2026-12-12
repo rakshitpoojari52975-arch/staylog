@@ -16,8 +16,9 @@
 //      notify already uses): {"job":"sweep"} → stay.billing_sweep, then
 //      stay.audit_housekeeping (v77: sign-ins into the audit log, old rows out),
 //      then (v83) stay.retention_run (guest and staff details anonymised after
-//      the account's years) and the logins it queued deleted from Auth
-//      (stay.auth_deletions; only the server's key can delete a login).
+//      the account's years), (v84) stay.delete_confirmed (accounts the platform
+//      admin confirmed for deletion), and the logins both queued deleted from
+//      Auth (stay.auth_deletions; only the server's key can delete a login).
 //   3. The app, with the owner's own token:
 //        {"action":"subscribe","account":…,"plan":"pro_monthly"} → a Razorpay
 //          subscription (the account id in its notes) and its hosted payment
@@ -118,6 +119,11 @@ async function retentionStep(d: ReturnType<typeof supa>) {
   try { run = await d.rpc('retention_run', {}); }
   catch (e) { const msg = (e as Error)?.message || String(e); console.log('billing: retention run failed —', msg); return { error: msg }; }
   console.log('billing: retention', JSON.stringify(run));
+  // v84 (19-deletion.sql): accounts the platform admin confirmed for deletion.
+  // Never one he did not confirm, never plan owner (the database checks too).
+  let accounts: unknown = null;
+  try { accounts = await d.rpc('delete_confirmed', {}); console.log('billing: deletions', JSON.stringify(accounts)); }
+  catch (e) { const msg = (e as Error)?.message || String(e); console.log('billing: account deletions failed —', msg); accounts = { error: msg }; }
   let deleted = 0, left = 0;
   try {
     const queue = await d.get('auth_deletions?select=user_id&order=queued_at&limit=200') as { user_id: string }[];
@@ -126,8 +132,8 @@ async function retentionStep(d: ReturnType<typeof supa>) {
       if (await d.deleteLogin(q.user_id)) { await d.del(`auth_deletions?user_id=eq.${q.user_id}`); deleted++; }
       else { left++; console.log('billing: a login could not be deleted from Auth yet; it stays queued'); }
     }
-  } catch (e) { const msg = (e as Error)?.message || String(e); console.log('billing: login deletions failed —', msg); return { run, error: msg }; }
-  return { run, logins_deleted: deleted, ...(left ? { logins_left: left } : {}) };
+  } catch (e) { const msg = (e as Error)?.message || String(e); console.log('billing: login deletions failed —', msg); return { run, accounts, error: msg }; }
+  return { run, accounts, logins_deleted: deleted, ...(left ? { logins_left: left } : {}) };
 }
 
 function razorpay(env: Env, fetchImpl: Fetch) {

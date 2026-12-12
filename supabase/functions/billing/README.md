@@ -16,6 +16,9 @@ true. What it does:
   tidied; and (v83, `18-retention.sql`) guest and staff details past each
   account's years are anonymised and the staff logins that left with them are
   deleted from Auth. Raaya Vasyam (plan owner) is never anonymised by it.
+  (v84, `19-deletion.sql`) It also carries out the account deletions you
+  confirmed in ⋯ → All accounts → Deletions waiting — never one you did not
+  confirm, never plan owner.
 
 Postgres decides what an account may do (`12-plans.sql`, `13-billing.sql`);
 this function only tells it what Razorpay said. **Raaya Vasyam (plan
