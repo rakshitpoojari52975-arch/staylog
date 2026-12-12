@@ -49,7 +49,7 @@ const open=async seed=>{
   await page.addInitScript(s=>{localStorage.setItem('staylog_v2',JSON.stringify(s));
     window.__opened=[]; window.open=u=>{window.__opened.push(u);return null;};
     window.__shared=[]; navigator.canShare=()=>true;
-    navigator.share=async o=>{window.__shared.push((o.files||[]).map(f=>({name:f.name,type:f.type,size:f.size})));};},seed);
+    navigator.share=async o=>{window.__shared.push((o.files||[]).map(f=>({name:f.name,type:f.type,size:f.size,text:o.text||''})));};},seed);
   await page.goto(base+'/index.html');
   await page.waitForFunction(()=>typeof state!=='undefined'&&!state._loading);
   await page.evaluate(()=>{state.loggedIn=true;render();});
@@ -70,7 +70,7 @@ console.log('\n— the message states the right balance —');
   const r=await msg(page,'request');
   ok('a Payment request states the same balance', /\*Balance due:\* ₹4,000/.test(r)&&r.split('\n').includes(FAKE.upi), r);
   ok('a balance with paise is stated exactly', /\*Balance due:\* ₹3,999\.50\b/.test(await msg(page,'request','bk2')), await msg(page,'request','bk2'));
-  ok('no QR line when no QR is set', !/QR code/.test(t));
+  ok('with a UPI ID, the message says a QR follows (v86: drawn on the phone)', /A QR code to scan follows in the next message\./.test(t), t);
   ok('no page errors', errs.length===0, errs);
   await ctx.close(); }
 
@@ -132,24 +132,23 @@ console.log('\n— without payment details set —');
   await ctx.close(); }
 
 console.log('\n— the QR goes through the share sheet —');
-{ const {ctx,page,errs}=await open(SEED([PROP()],[BK()]));
-  // a real PNG, made here rather than pasted into the repo
-  const png=await page.evaluate(()=>{const c=document.createElement('canvas');c.width=c.height=120;const g=c.getContext('2d');
-    g.fillStyle='#fff';g.fillRect(0,0,120,120);g.fillStyle='#000';for(let i=0;i<12;i++)for(let j=0;j<12;j++)if((i*7+j*3)%5<2)g.fillRect(i*10,j*10,10,10);
-    return c.toDataURL('image/png');});
+{ const {ctx,page,errs,dialogs}=await open(SEED([PROP({upiQr:'data:image/png;base64,OLD'})],[BK()]));
   await page.evaluate(()=>{state.modal='addProp';state.editItem=state.data.properties[0];render();}); await page.waitForTimeout(200);
-  await page.locator('[data-pay-qr-input]').setInputFiles(
-    {name:'qr.png',mimeType:'image/png',buffer:Buffer.from(png.split(',')[1],'base64')});
-  await page.waitForTimeout(400);
-  ok('a QR image can be added to the property', await page.locator('[data-pay-qr] img').count()===1);
-  await page.locator('button',{hasText:'Update Property'}).click(); await page.waitForTimeout(200);
-  ok('and is kept as a PNG data URL with the property', /^data:image\/png;base64,/.test(await page.evaluate(()=>state.data.properties[0].upiQr)));
-  ok('the message then says a QR follows', /A QR code to scan follows in the next message\./.test(await msg(page,'departure')));
+  ok('v86: the property form has no QR upload any more', await page.locator('input[type=file][accept="image/*"]').count()<=1
+     &&await page.locator('[data-pay-qr-input]').count()===0&&!/Upload QR|Replace QR/.test(await page.locator('body').innerText()));
+  await page.evaluate(()=>closeModal());
   await sheet(page);
-  await page.locator('[data-pay-qr-share]').click(); await page.waitForTimeout(400);
+  await page.locator('[data-pay-qr-share]').click();
+  await page.waitForFunction(()=>window.__shared.length>0,null,{timeout:5000}).catch(()=>{});
   const shared=await page.evaluate(()=>window.__shared);
-  ok('tapping it opens the share sheet with the image', shared.length===1&&shared[0][0].type==='image/png'&&/^UPI-QR-Raaya-Vasyam\.png$/.test(shared[0][0].name), shared);
+  ok('tapping UPI QR code opens the share sheet with a drawn PNG', shared.length===1&&shared[0][0].type==='image/png'&&/^UPI-QR-Raaya-Vasyam\.png$/.test(shared[0][0].name), shared);
+  ok('…with the payment message as its text', /\*Balance due:\* ₹4,000/.test(shared[0]&&shared[0][0].text||''), shared);
   ok('no page errors', errs.length===0, errs);
+  await ctx.close(); }
+{ const {ctx,page}=await open(SEED([PROP({upiId:''})],[BK()]));
+  ok('bank details only: no QR line in the message', !/QR code/.test(await msg(page,'request')));
+  const s=await sheet(page);
+  ok('…no QR button, and the sheet says to add a UPI ID', await page.locator('[data-pay-qr-share]').count()===0&&/Add your UPI ID in Settings/.test(s));
   await ctx.close(); }
 
 console.log('\n— paid, then the receipt is offered —');
@@ -180,12 +179,13 @@ console.log('\n— paid, then the receipt is offered —');
 console.log('\n— property settings and sync —');
 { const {ctx,page,errs,dialogs}=await open(SEED([PROP({upiId:'',upiPayee:'',bankDetails:''})],[]));
   await page.evaluate(()=>{state.modal='addProp';state.editItem=state.data.properties[0];render();}); await page.waitForTimeout(200);
-  ok('the property form has UPI ID, payee name, QR and bank details',
+  ok('the property form has Pay by UPI (UPI ID, payee name) and bank details',
      await page.locator('[data-pay="upiId"]').count()===1&&await page.locator('[data-pay="upiPayee"]').count()===1
-     &&await page.locator('[data-pay="bankDetails"]').count()===1&&await page.locator('[data-pay-qr]').count()===1);
+     &&await page.locator('[data-pay="bankDetails"]').count()===1&&await page.locator('[data-pay-upi]').count()===1);
   await page.locator('[data-pay="upiId"]').fill('not a upi id');
   await page.locator('button',{hasText:'Update Property'}).click(); await page.waitForTimeout(150);
-  ok('a mistyped UPI ID is refused', dialogs.some(d=>/does not look right/.test(d))&&!(await page.evaluate(()=>state.data.properties[0].upiId)));
+  ok('a mistyped UPI ID is refused, in place', await page.locator('[data-upi-error]').isVisible()
+     &&/This doesn.t look like a UPI ID/.test(await page.locator('[data-upi-error]').innerText())&&!(await page.evaluate(()=>state.data.properties[0].upiId)));
   await page.locator('[data-pay="upiId"]').fill(' '+FAKE.upi+' '); await page.locator('[data-pay="upiPayee"]').fill(FAKE.payee);
   await page.locator('[data-pay="bankDetails"]').fill(FAKE.bank);
   await page.locator('button',{hasText:'Update Property'}).click(); await page.waitForTimeout(150);
