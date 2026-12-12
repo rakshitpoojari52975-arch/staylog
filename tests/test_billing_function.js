@@ -20,7 +20,9 @@ const ENV = { SUPABASE_URL: 'https://proj.supabase.co', SUPABASE_SERVICE_ROLE_KE
 
 function world(o = {}) {
   const W = { rpc: [], rz: [], prepare: o.prepare || { razorpay_plan_id: 'plan_PROM', period: 'monthly', plan: 'pro' },
-    record: o.record || { result: 'active', account: A }, recordFails: !!o.recordFails, rzFails: !!o.rzFails };
+    record: o.record || { result: 'active', account: A }, recordFails: !!o.recordFails, rzFails: !!o.rzFails,
+    // v83: logins queued for deletion from Auth, and what the Auth admin API did
+    queue: (o.queue || []).map(user_id => ({ user_id })), authDeleted: [], authFails: new Set(o.authFails || []), retentionFails: !!o.retentionFails };
   W.fetch = async (url, init = {}) => {
     const u = new URL(url), m = (init.method || 'GET').toUpperCase(), h = init.headers || {};
     const res = (s, b) => new Response(b === undefined ? null : JSON.stringify(b), { status: s });
@@ -34,6 +36,16 @@ function world(o = {}) {
     }
     if (h.apikey !== 'service-key') return res(401, {});
     if (u.pathname === '/auth/v1/user') return (h.Authorization === 'Bearer tok-owner') ? res(200, { id: 'u-owner' }) : res(401, {});
+    if (u.pathname.startsWith('/auth/v1/admin/users/') && m === 'DELETE') {
+      const id = u.pathname.split('/').pop();
+      if (W.authFails.has(id)) return res(500, {});
+      W.authDeleted.push(id); return res(200, {});
+    }
+    if (u.pathname === '/rest/v1/auth_deletions') {
+      if (h['Accept-Profile'] !== 'stay') return res(404, {});
+      if (m === 'GET') return res(200, W.queue);
+      if (m === 'DELETE') { const id = (u.searchParams.get('user_id') || '').replace(/^eq\./, ''); W.queue = W.queue.filter(q => q.user_id !== id); return res(204); }
+    }
     if (u.pathname.startsWith('/rest/v1/rpc/')) {
       if (h['Content-Profile'] !== 'stay') return res(404, {});
       const name = u.pathname.slice(13), args = JSON.parse(init.body || '{}');
@@ -42,6 +54,7 @@ function world(o = {}) {
       if (name === 'billing_prepare') return res(200, args.p_plan === null ? (o.cancelPrepare || { subscription: 'sub_A', status: 'active',
         cancel_at_period_end: false, current_period_end: '2026-12-21T00:00:00Z' }) : W.prepare);
       if (name === 'billing_sweep') return res(200, { trials_ended: 1, cancelled: 0, payment_due: 0, expired: 0 });
+      if (name === 'retention_run') return W.retentionFails ? res(500, { message: 'down' }) : res(200, { accounts: [{ account: A, bookings: 2, staff: 1 }] });
       return res(200, null);
     }
     return res(404, {});
@@ -99,6 +112,18 @@ const run = async (W, r, env = ENV) => { console.log = (...a) => logs.push(a.joi
     r = await run(W, req({ 'x-cron-secret': SECRETS.PUSH_CRON_SECRET }, { job: 'sweep' }));
     ok('the cron secret: billing_sweep runs', r.status === 200 && W.rpc[0].name === 'billing_sweep' && r.body.trials_ended === 1);
     ok('…then the audit log\'s housekeeping (v77)', W.rpc[1] && W.rpc[1].name === 'audit_housekeeping'); }
+  { const L1 = '11111111-aaaa-4aaa-8aaa-000000000001', L2 = '11111111-aaaa-4aaa-8aaa-000000000002';
+    const W = world({ queue: [L1, L2, 'not-a-uuid'], authFails: [L2] });
+    const r = await run(W, req({ 'x-cron-secret': SECRETS.PUSH_CRON_SECRET }, { job: 'sweep' }));
+    ok('v83: then retention_run, its counts in the answer', W.rpc[2] && W.rpc[2].name === 'retention_run' && r.body.retention.run.accounts[0].bookings === 2, r.body);
+    ok('…the logins it queued are deleted from Auth with the server\'s key, and leave the queue', W.authDeleted.join() === L1
+      && !W.queue.some(q => q.user_id === L1) && r.body.retention.logins_deleted === 1, { deleted: W.authDeleted, queue: W.queue });
+    ok('…one Auth would not delete stays queued for tomorrow, said in the answer', W.queue.some(q => q.user_id === L2) && r.body.retention.logins_left === 1);
+    ok('…anything that is not an id is left alone', !W.authDeleted.includes('not-a-uuid')); }
+  { const W = world({ retentionFails: true, queue: ['11111111-aaaa-4aaa-8aaa-000000000003'] });
+    const r = await run(W, req({ 'x-cron-secret': SECRETS.PUSH_CRON_SECRET }, { job: 'sweep' }));
+    ok('retention_run failing: the sweep still answers 200, the error said and logged; no login deleted', r.status === 200
+      && /retention_run failed/.test(r.body.retention.error) && !W.authDeleted.length && logs.some(l => /retention run failed/.test(l)), r.body); }
 
   console.log('\n— subscribe and cancel —');
   { const W = world();

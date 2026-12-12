@@ -14,7 +14,10 @@
 //      help), 500 when the database did not take it (Razorpay retries).
 //   2. The daily cron (header x-cron-secret = PUSH_CRON_SECRET, the secret
 //      notify already uses): {"job":"sweep"} → stay.billing_sweep, then
-//      stay.audit_housekeeping (v77: sign-ins into the audit log, old rows out).
+//      stay.audit_housekeeping (v77: sign-ins into the audit log, old rows out),
+//      then (v83) stay.retention_run (guest and staff details anonymised after
+//      the account's years) and the logins it queued deleted from Auth
+//      (stay.auth_deletions; only the server's key can delete a login).
 //   3. The app, with the owner's own token:
 //        {"action":"subscribe","account":…,"plan":"pro_monthly"} → a Razorpay
 //          subscription (the account id in its notes) and its hosted payment
@@ -82,12 +85,49 @@ function supa(env: Env, fetchImpl: Fetch) {
       if (!res.ok) throw new Error(`${name} failed (HTTP ${res.status})`);
       try { return t ? JSON.parse(t) : null; } catch { return t; }
     },
+    // v83: a row of stay (PostgREST) and a login in Auth, by the server's key
+    async get(path: string) {
+      const res = await fetchImpl(`${base}/rest/v1/${path}`, { headers });
+      if (!res.ok) throw new Error(`read ${path.split('?')[0]} failed (HTTP ${res.status})`);
+      return res.json();
+    },
+    async del(path: string) {
+      const res = await fetchImpl(`${base}/rest/v1/${path}`, { method: 'DELETE', headers });
+      if (!res.ok) throw new Error(`delete ${path.split('?')[0]} failed (HTTP ${res.status})`);
+    },
+    async deleteLogin(id: string) {
+      const h: Record<string, string> = { apikey: key };
+      if (key.startsWith('eyJ')) h.Authorization = `Bearer ${key}`;
+      const res = await fetchImpl(`${base}/auth/v1/admin/users/${id}`, { method: 'DELETE', headers: h });
+      return res.ok || res.status === 404;            // gone already counts as done
+    },
     async user(token: string) {
       const who = await fetchImpl(`${base}/auth/v1/user`, { headers: { apikey: key, Authorization: `Bearer ${token}` } });
       const u = who.ok ? await who.json().catch(() => null) : null;
       return u && u.id ? String(u.id) : null;
     },
   };
+}
+
+// v83 (18-retention.sql): guest and staff details anonymised once the
+// account's years have passed, then the logins that left with them deleted
+// from Auth. A failure is logged and reported; it never stops the sweep, and
+// a login not deleted stays queued for the next day.
+async function retentionStep(d: ReturnType<typeof supa>) {
+  let run: unknown;
+  try { run = await d.rpc('retention_run', {}); }
+  catch (e) { const msg = (e as Error)?.message || String(e); console.log('billing: retention run failed —', msg); return { error: msg }; }
+  console.log('billing: retention', JSON.stringify(run));
+  let deleted = 0, left = 0;
+  try {
+    const queue = await d.get('auth_deletions?select=user_id&order=queued_at&limit=200') as { user_id: string }[];
+    for (const q of queue || []) {
+      if (!UUID.test(String(q.user_id))) continue;
+      if (await d.deleteLogin(q.user_id)) { await d.del(`auth_deletions?user_id=eq.${q.user_id}`); deleted++; }
+      else { left++; console.log('billing: a login could not be deleted from Auth yet; it stays queued'); }
+    }
+  } catch (e) { const msg = (e as Error)?.message || String(e); console.log('billing: login deletions failed —', msg); return { run, error: msg }; }
+  return { run, logins_deleted: deleted, ...(left ? { logins_left: left } : {}) };
 }
 
 function razorpay(env: Env, fetchImpl: Fetch) {
@@ -148,7 +188,8 @@ export async function handle(req: Request, env: Env, fetchImpl: Fetch = fetch as
       let audit: unknown = null;
       try { audit = await d.rpc('audit_housekeeping', {}); } catch { audit = 'not set up (15-privacy.sql)'; }
       console.log('billing: audit housekeeping', JSON.stringify(audit));
-      return json({ ok: true, ...r, audit });
+      const retention = await retentionStep(d);
+      return json({ ok: true, ...r, audit, retention });
     }
 
     const token = (req.headers.get('authorization') || '').replace(/^Bearer\s+/i, '');
