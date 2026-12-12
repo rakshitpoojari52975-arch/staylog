@@ -17,8 +17,14 @@ commands are in **`tests/README.md`**; SQL and Edge Function setup in
 **Where things stand (Dec 2026):** the new model (`stay` schema, per-row sync)
 has been live since the switch-over on 15 Nov 2026; trial and paid plans,
 billing, the audit log, support access and encrypted columns are built (v73–
-v79); v80–v82 were a clean-up. **Next: Stage 5 (retention, guests' rights,
-deletion) as v83.**
+v79); v80–v82 were a clean-up; v83 is Stage 5a (retention and guests'
+rights). **Next: Stage 5b (deleting accounts) as v84**, then the clean-up
+items he approved (12 Dec 2026), one PR each: remove the ID photo upload,
+Export everything without Wi-Fi / bank / UPI / arrival instructions, personal
+data out of the repo (her full name, the old username, his address into
+`platform_settings`; the business email waits for him), the plain-PIN fallback
+(once no phone is older than v61), splitting `app.js`. The legal pages wait for
+the lawyer; removing fallbacks waits for the check query.
 
 **Phase 10 (the clean-up of the old model) is on hold.** It waits until at
 least mid-February 2027 (90 days after the switch) **and Rakshit's written
@@ -36,13 +42,9 @@ old branches of the Edge Functions. `public.app_status`, the `public.staff_*`
 wrappers her page calls and `public.owners` stay, or move into `stay`
 (decided at phase 10).
 
-**Decisions waiting for Rakshit** (ask; do not do): the booking form's
-"Attach ID photo"; whether Export everything leaves out Wi-Fi, bank, UPI and
-arrival instructions; personal data in the public repo (his address as a
-default in `13-billing.sql`, his email on the legal pages, her full name
-here, a username in `change-staff-login.sql`); when to finalise the legal
-pages; removing fallbacks for scripts already run; the plain-PIN fallback;
-splitting `app.js`.
+**Waiting on Rakshit:** a business email for the legal pages; the lawyer's
+review (then one version bump, everyone accepts again); the check query
+before removing fallbacks for scripts already run.
 
 ## 2. Non-negotiables
 
@@ -63,7 +65,8 @@ splitting `app.js`.
   reads and writes; the plan's write guard decides whether an account may
   write. The app only hides what would not work anyway.
 - **Raaya Vasyam is plan `owner`**: never expires, never billed, never
-  blocked, excluded from retention. Tests prove it.
+  blocked, never anonymised automatically (a guest can still be erased by
+  hand). Tests prove it.
 - **The platform admin never reads an owner's guest data** except through
   `stay.support_read` under the owner's live Support access grant; every read
   is logged.
@@ -109,6 +112,21 @@ splitting `app.js`.
   sent").
 - **Aadhaar**: only the last 4 digits are ever stored ("XXXX XXXX 1234"),
   enforced by a trigger for every role.
+- **Retention** (`18-retention.sql`, v83): `accounts.guest_retention_years`
+  (1–8, default 3, the owner's). The billing function's daily sweep runs
+  `stay.retention_run()`: a booking whose check-out is more than that long ago
+  is **anonymised** — name "Guest (removed)"; phone, notes, ID type and number
+  (and its `_enc`), `msg_sent`, `legacy` except money/date `$orig`, and its
+  Airbnb event description cleared; dates, guests, property, source, status,
+  amounts, round off, receipt number kept; `anonymised_at` set. A staff member
+  removed that long ago: "Staff (removed)", phone and `legacy` cleared, the
+  login deleted (queued in `stay.auth_deletions`; the sweep deletes it from
+  Auth). **Never plan owner.** `a_keep_anonymised` (before the guard's
+  neighbours, `b_mask_ids` and `c_seal`) keeps those fields empty for ever,
+  whoever writes. `stay.erase_guest(acct, ids)` / `erase_staff(acct, id)`:
+  the owner only, any plan, read-only included. Counts only in the activity
+  log. `min_version` 83: a phone drops an anonymised booking's ID photo
+  (`sync.js` `keepLocal`) — only phones hold photos.
 - **Her marks become wage lines on the server, at once** (`on_mark` →
   `process_mark`): `wag_<staff>_<yyyymmdd>` for attendance, the mark's id for
   utensils; the mark is stamped with the line's id. No rate → held, released
@@ -140,7 +158,7 @@ and re-running any of them changes nothing** (`tests/test_sql_rerun.js`).
 → `04-phase2` → `05-migrate` → `06-property-texts` → `07-staff` →
 `08-team` → `09-calendar` → `10-onboarding` → `11-legal` → `12-plans` →
 `13-billing` → `14-paid-on` (a note) → `15-privacy` → `16-encryption` →
-`17-upi` → **`check.sql`** (every row `ok`). The table of what each holds is
+`17-upi` → `18-retention` → **`check.sql`** (every row `ok`). The table of what each holds is
 in `supabase/README.md`.
 
 Rules for SQL:
@@ -190,7 +208,8 @@ cron and webhooks: `supabase/README.md` and each function's README.
   and `test_ical_server.js` fail if a copy drifts. Change them together.
 - **Cron**: notify hourly (`0 * * * *`, `{"job":"daily"}`; each account from
   9 AM on its own clock, every reminder once a day); ical-sync every 30
-  minutes; billing's sweep daily. **Webhooks** on `stay.attendance` and
+  minutes; billing's sweep daily (plans, the audit log's housekeeping, then
+  `retention_run` and the queued Auth deletions). **Webhooks** on `stay.attendance` and
   `stay.utensil_marks` → notify.
 - Accounts that cannot write (trial or plan ended) are skipped by notify and
   ical-sync, logged.
@@ -326,6 +345,16 @@ Account settings: the plan (names and limits from data), Choose active
 properties, billing (Subscribe opens Razorpay from the tap; Cancel plan;
 GSTIN; invoices as PDFs), Support access and the Activity log. A store build
 (`storeBuild: true`) shows no prices or buying (Apple 3.1.1).
+
+**Retention and guests' rights** (v83). Account settings → **Keeping guest
+details** (`retentionSection`, owner; plan owner is told its details are
+kept). ⋯ → **A guest's request** (`renderGuestRequestModal`, owners only):
+search by name or 4+ phone digits (anonymised stays not listed), the guest's
+stays ticked, **Export their details** (JSON + CSV, never the ID photo),
+**Correct** (opens the booking), **Erase their details** (confirmed; sync,
+`erase_guest`, sync; fewer erased than asked is said). An anonymised stay says
+"details removed". Removing a staff member says when their details go, then
+offers **Erase details now** (`erase_staff`).
 
 **Privacy.** The audit log is append-only (team changes, invites by a hash of
 the code — **never the code**, settings field names, app events as counts,

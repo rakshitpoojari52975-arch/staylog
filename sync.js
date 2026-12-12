@@ -57,7 +57,8 @@
     staff: [
       ['name', 'name', 'text', true], ['role', 'role', 'text'], ['phone', 'phone', 'text'], ['joinedOn', 'joined_on', 'date'],
       ['monthlySalary', 'monthly_salary', 'num'], ['dailyWage', 'daily_wage', 'num'], ['checkoutWage', 'checkout_wage', 'num'],
-      ['utensilRate', 'utensil_rate', 'num'], ['active', 'active', 'bool', true], ['worksAt', 'works_at', 'textarr', true]],
+      ['utensilRate', 'utensil_rate', 'num'], ['active', 'active', 'bool', true], ['worksAt', 'works_at', 'textarr', true],
+      ['anonymisedAt', 'anonymised_at', 'text']],
     loans: [
       ['staffId', 'staff_id', 'text'], ['principal', 'principal', 'num', true], ['installmentAmount', 'installment_amount', 'num'],
       ['disbursedOn', 'disbursed_on', 'date'], ['firstDueDate', 'first_due_date', 'date'], ['status', 'status', 'text', true],
@@ -70,7 +71,8 @@
       ['roundOffHand', 'round_off_hand', 'bool', true], ['idProofType', 'id_proof_type', 'text'],
       ['idProofNumber', 'id_proof_number', 'text'], ['msgSent', 'msg_sent', 'json', true], ['receiptNo', 'receipt_no', 'text'],
       ['receiptOn', 'receipt_on', 'date'], ['importedOn', 'imported_on', 'date'], ['icalMoved', 'ical_moved', 'date'],
-      ['icalMovedFrom', 'ical_moved_from', 'json'], ['icalGone', 'ical_gone', 'bool', true], ['gapClosed', 'gap_closed', 'json', true]],
+      ['icalMovedFrom', 'ical_moved_from', 'json'], ['icalGone', 'ical_gone', 'bool', true], ['gapClosed', 'gap_closed', 'json', true],
+      ['anonymisedAt', 'anonymised_at', 'text']],
     expenses: [
       ['propertyId', 'property_id', 'text'], ['date', 'date', 'date', true], ['category', 'category', 'text', true],
       ['description', 'description', 'text'], ['amount', 'amount', 'num', true], ['paid', 'paid', 'bool', true],
@@ -83,6 +85,10 @@
   };
   // Phone-only: guest ID photos never leave the device (not even encrypted).
   const LOCAL_ONLY = { bookings: ['idProofImage'] };
+  // v83 (18-retention.sql): once the server has anonymised a booking (its
+  // years are up, or the owner erased the guest), the phone drops its ID
+  // photo too — the server never had it, so only the phone can.
+  const keepLocal = (table, row) => !(table === 'bookings' && row && row.anonymised_at);
   // Push order follows the foreign keys.
   const ORDER = ['properties', 'staff', 'loans', 'bookings', 'expenses', 'loan_repayments'];
   const COLL = { properties: 'properties', staff: 'staff', loans: 'loans', bookings: 'bookings', expenses: 'expenses' };
@@ -151,7 +157,7 @@
       const now = s[1] in row ? row[s[1]] : null;
       if (canonical(conv(s[2], v)[0]) === canonical(now) || (s[3] && conv(s[2], v)[0] === null && !(s[1] in row))) item[k] = v;
     }
-    for (const k of LOCAL_ONLY[table] || []) if (local && local[k] !== undefined) item[k] = local[k];
+    if (keepLocal(table, row)) for (const k of LOCAL_ONLY[table] || []) if (local && local[k] !== undefined) item[k] = local[k];
     if (table === 'loans') item.repayments = (local && local.repayments) || [];
     if (table === 'loan_repayments') delete item.loanId;
     return item;
@@ -442,6 +448,10 @@
     try { const db = await stay();
       const { data } = await db.from('accounts').select('name,code,time_zone,currency,pays_directly_sources,owner_name,migrated_from').eq('id', account);
       if (data && data[0]) S.settings = data[0]; } catch {}
+    // v83: how long guest details are kept (18-retention.sql; before it, unknown)
+    try { const db = await stay();
+      const { data, error } = await db.from('accounts').select('guest_retention_years').eq('id', account);
+      if (!error && data && data[0] && S.settings) S.settings.guest_retention_years = data[0].guest_retention_years; } catch {}
     try { const pa = await rpc('am_platform_admin', {}); S.platformAdmin = pa === true; } catch {}
     // v73: the Terms and Privacy Policy versions this login has not accepted
     // (11-legal.sql; before it has run, nothing is asked).
@@ -670,7 +680,7 @@
       }
       const item = clone(getItem(S.data, t, id));
       const local = getItem(now, t, id);
-      if (item && t === 'bookings') for (const f of LOCAL_ONLY.bookings) if (local && local[f] !== undefined) item[f] = local[f];
+      if (item && t === 'bookings' && !item.anonymisedAt) for (const f of LOCAL_ONLY.bookings) if (local && local[f] !== undefined) item[f] = local[f];
       if (item && t === 'loans') item.repayments = (local && local.repayments) || item.repayments || [];
       if (canonical(item) === canonical(local)) continue;
       putItem(now, t, id, item, item && t === 'loan_repayments' ? loanOf(S.data, id) : null);
@@ -848,6 +858,17 @@
       if (data && data[0]) { await loadState(); S.settings = data[0]; await persist(); changed(); }
       return data && data[0];
     },
+    // v83 (18-retention.sql): the owner's period, a guest's request, a removed
+    // staff member's details. The server decides who may (the owner only).
+    async saveRetention(years) {
+      const m = model(); if (!m) throw new Error('Not switched over yet');
+      const db = await stay();
+      const { error } = await db.from('accounts').update({ guest_retention_years: Number(years) }).eq('id', m.account);
+      if (error) throw new Error(error.message || String(error));
+      await loadState(); S.settings = { ...(S.settings || {}), guest_retention_years: Number(years) }; await persist(); changed();
+    },
+    eraseGuest: ids => { const m = model(); if (!m) throw new Error('Not switched over yet'); return rpc('erase_guest', { p_account: m.account, p_ids: ids }); },
+    eraseStaff: id => { const m = model(); if (!m) throw new Error('Not switched over yet'); return rpc('erase_staff', { p_account: m.account, p_staff: id }); },
     // Platform invites (a platform admin only): a link for a new owner.
     async platformInvites() {
       const db = await stay();
@@ -1008,7 +1029,7 @@
           if (loan) loan.repayments.push(fromRow('loan_repayments', formOf('loan_repayments', row), null));
         }
         const photos = new Map(((photosFrom && photosFrom.bookings) || []).filter(b => b.idProofImage).map(b => [String(b.id), b.idProofImage]));
-        for (const b of data.bookings) if (photos.has(String(b.id))) b.idProofImage = photos.get(String(b.id));
+        for (const b of data.bookings) if (photos.has(String(b.id)) && !b.anonymisedAt) b.idProofImage = photos.get(String(b.id));
         return data;
       },
       // Row by row: what the phone has that the server lacks, what the server

@@ -12,7 +12,10 @@ true. What it does:
   → runs to the period's end. Each payment gets an invoice in
   `stay.invoices`.
 - **Cancel plan** (owner): cancelled at the end of the period paid for.
-- **The daily sweep**: statuses catch up with the clock.
+- **The daily sweep**: statuses catch up with the clock; the activity log is
+  tidied; and (v83, `18-retention.sql`) guest and staff details past each
+  account's years are anonymised and the staff logins that left with them are
+  deleted from Auth. Raaya Vasyam (plan owner) is never anonymised by it.
 
 Postgres decides what an account may do (`12-plans.sql`, `13-billing.sql`);
 this function only tells it what Razorpay said. **Raaya Vasyam (plan

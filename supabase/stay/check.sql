@@ -139,6 +139,13 @@ checks as (
                                           where a.grantee = 0 or a.grantee = to_regrole('anon')))
               then 'PROBLEM — run 02-functions.sql to 17-upi.sql again, in order' else 'ok' end
   union all
+  -- 20. v83: keeping guest details for a set time; a guest's request
+  select 'keeping guest details (18-retention.sql)',
+         case when to_regprocedure('stay.retention_run()') is not null
+                   and to_regprocedure('stay.erase_guest(uuid,text[])') is not null
+                   and exists (select 1 from pg_trigger where tgname = 'a_keep_anonymised' and tgrelid = to_regclass('stay.bookings'))
+              then 'ok' else 'not yet — run 18-retention.sql' end
+  union all
   -- 7. the old app's tables: kept (for a rollback, until phase 10), and
   --    read-only for the app since the switch-over (stay.cutover)
   select 'old table public.' || t,

@@ -8,7 +8,7 @@
 // ─── Build ────────────────────────────────────────────────────────────────────
 // Bump BOTH of these together. This date sat at 28 Sept through a dozen
 // releases and was read, reasonably, as proof the upload had not landed.
-const APP_VERSION='v82', APP_BUILT='5 Dec 2026';
+const APP_VERSION='v83', APP_BUILT='12 Dec 2026';
 // The CACHE_NAME of the sw.js released with this app.js. Every release bumps
 // APP_VERSION and CACHE_NAME together, so one is derived from the other rather
 // than being a fourth thing to forget; the tests fail if they ever disagree.
@@ -1496,6 +1496,7 @@ function renderMenuModal(){
     // v71: the account's own settings, and (a platform admin only) new owners.
     inNewModel()&&isOwner()?menuRow('building','Account settings','Business name, time zone, currency, who pays you directly',()=>setState({modal:'account'})):null,
     inNewModel()&&isOwner()?menuRow('file-export','Export everything','All your data as files — always available',()=>setState({modal:'exportAll'})):null,
+    inNewModel()&&isOwner()?menuRow('user-shield','A guest’s request','Find a guest’s stays to export, correct or erase',()=>{gr.q='';gr.key=null;gr.msg='';setState({modal:'guestRequest'});}):null,
     inNewModel()&&window.StayLogSync.access().platformAdmin?menuRow('building-community','All accounts','Plans, trials and status — no guest data',()=>{adm.list=null;adm.err='';setState({modal:'admin'});}):null,
     inNewModel()&&window.StayLogSync.access().platformAdmin?menuRow('user-plus','Invite a new owner','A link for someone to open their own StayLog account',()=>setState({modal:'owners'})):null,
     // The only backup: encrypted on this phone (backup.js). The one readable
@@ -1851,6 +1852,7 @@ function renderAccountModal(){
         ac.busy=false;closeModal();showToast('Account settings saved');render();
       }catch(e){ac.busy=false;ac.err=e.message||String(e);render();}
     }},ac.busy?'Saving…':'Save'));
+    const rs=retentionSection(); if(rs)w.appendChild(rs);
     if(isOwner()&&Y&&Y.supportState)w.appendChild(privacySection());
     return w;
   };
@@ -1868,7 +1870,8 @@ const ACT_LABELS={'members.insert':'Team member added','members.update':'Team me
   'staff_logins.insert':'Staff login made','staff_logins.update':'Staff login changed','staff_logins.delete':'Staff login removed',
   'accounts.update':'Account settings changed','export_everything':'Everything exported','backup_restored':'A backup was restored on a phone',
   'backup_passphrase_changed':'Backup passphrase changed','backup_file_saved':'Backup file saved',
-  'support_granted':'Support access allowed','support_revoked':'Support access stopped','support_read':'Support read your records'};
+  'support_granted':'Support access allowed','support_revoked':'Support access stopped','support_read':'Support read your records',
+  'retention_run':'Old guest details removed, as you set','guest_erased':'A guest’s details were erased','staff_erased':'A staff member’s details were erased'};
 const sp={state:null,activity:null,err:'',busy:false,at:0};
 function privacySection(){
   const box=div({'data-privacy':'1',style:{display:'flex',flexDirection:'column',gap:8,marginTop:8,paddingTop:10,borderTop:'1px solid var(--border-soft)'}});
@@ -2246,13 +2249,7 @@ function exportFiles(){
   files.push({name:`${name}-loan_repayments-${day}.csv`,type:'text/csv',text:csvOf(reps)});
   return files;
 }
-async function deliverExport(){
-  const files=exportFiles();
-  const fs=files.map(x=>new File([x.text],x.name,{type:x.type}));
-  if(navigator.canShare&&navigator.canShare({files:fs})){try{await navigator.share({files:fs,title:'StayLog export'});return 'shared';}catch(e){if(e&&e.name==='AbortError')return 'cancelled';}}
-  for(const x of files){const a=h('a',{href:URL.createObjectURL(new Blob([x.text],{type:x.type})),download:x.name});document.body.appendChild(a);a.click();a.remove();}
-  return 'downloaded';
-}
+const deliverExport=()=>deliverFiles(exportFiles(),'StayLog export');
 function renderExportModal(){
   return modal('Export everything',()=>{
     const w=div({'data-export':'1',style:{display:'flex',flexDirection:'column',gap:10}});
@@ -2274,6 +2271,143 @@ function renderExportModal(){
         closeModal();showToast(how==='shared'?'Export ready':'Export downloaded');}else b.disabled=false;}
       catch(err){b.disabled=false;msg.textContent='Could not export — '+(err.message||err);}
     }},'Export'));
+    return w;
+  });
+}
+
+// ─── Keeping guest details; a guest's request (v83, 18-retention.sql) ────────
+// The server anonymises a stay's guest details the account's years after
+// check-out (never on plan owner), and a removed staff member's the same time
+// after removal. The owner sets the years here, and answers a guest who asks
+// to see, correct or erase their details (⋯ → A guest's request). Erasing
+// keeps the booking: its dates and money stay in the accounts.
+const retentionYears=()=>{const n=Number((acctSettings()||{}).guest_retention_years);return n>=1&&n<=8?n:null;};
+function retentionSection(){
+  const Y=window.StayLogSync;
+  if(!inNewModel()||!isOwner()||!Y||!Y.saveRetention||retentionYears()==null)return null;
+  const w=div({'data-retention':'1',style:{display:'flex',flexDirection:'column',gap:8,paddingTop:12,marginTop:4,borderTop:'1px solid var(--border-soft)'}},
+    div({className:'label'},'Keeping guest details'));
+  const p=planState();
+  if(p&&p.plan==='owner'){
+    w.appendChild(div({'data-retention-kept':'1',style:{fontSize:13,lineHeight:1.5}},
+      'This account’s guest details are kept until you remove them; nothing is cleared automatically. If a guest asks to be erased, use ⋯ → A guest’s request.'));
+    return w;
+  }
+  const yrs=selectOf('data-retention-years',[1,2,3,4,5,6,7,8].map(n=>[String(n),n===1?'1 year':`${n} years`]),String(retentionYears()));
+  w.appendChild(yrs);
+  w.appendChild(div({style:{fontSize:12,color:'var(--muted)',lineHeight:1.5}},
+    'This long after check-out, a stay’s guest name, phone, notes and ID are removed (the name becomes “Guest (removed)”). Dates, amounts, source and receipt numbers stay for your accounts. A staff member’s name and phone go the same time after you remove them; wages and loans stay. Ask your CA how long your records must be kept.'));
+  const msg=div({style:{fontSize:12.5,minHeight:16}});
+  w.appendChild(msg);
+  w.appendChild(btn({className:'btn-ghost','data-retention-save':'1',style:{width:'100%'},onClick:async e=>{
+    const b=e.currentTarget;b.disabled=true;
+    try{await Y.saveRetention(Number(yrs.value));msg.style.color='var(--accent)';msg.textContent='Saved.';}
+    catch(err){msg.style.color='var(--danger)';msg.textContent=err.message||String(err);}
+    b.disabled=false;
+  }},'Save'));
+  return w;
+}
+// Removing a staff member: when their details go (the new model only).
+function staffRemovalNote(){
+  if(!inNewModel())return '';
+  const p=planState(), n=retentionYears();
+  if(p&&p.plan==='owner')return '\n\nTheir wages and loans stay in your accounts.';
+  return n?`\n\nTheir name and phone are removed ${n===1?'a year':n+' years'} from now; their wages and loans stay in your accounts.`:'';
+}
+async function eraseStaffNow(s){
+  if(!confirm(`Erase ${s.name}’s name and phone now? Their wages and loans stay. This cannot be undone.`))return;
+  const Y=window.StayLogSync;
+  try{await Y.sync();await Y.eraseStaff(s.id);await Y.sync();showToast('Details erased');}
+  catch(e){alert('Could not erase it — '+(e.message||e)+'. Check the internet and try again.');}
+}
+// A guest, as the stays that share a name (and phone, when there is one).
+const guestKey=b=>String(b.guestName||'').trim().toLowerCase()+'|'+String(b.phone||'').replace(/\D/g,'').slice(-10);
+const gr={q:'',key:null,msg:'',busy:false};
+function guestMatches(q){
+  const t=String(q||'').trim().toLowerCase(), digits=t.replace(/\D/g,'');
+  if(t.length<2)return [];
+  const by=new Map();
+  for(const b of state.data.bookings){
+    if(b.anonymisedAt)continue;
+    const nameHit=String(b.guestName||'').toLowerCase().includes(t);
+    const phoneHit=digits.length>=4&&String(b.phone||'').replace(/\D/g,'').includes(digits);
+    if(!nameHit&&!phoneHit)continue;
+    const k=guestKey(b);
+    if(!by.has(k))by.set(k,{key:k,name:b.guestName||'(no name)',phone:b.phone||'',stays:[]});
+    by.get(k).stays.push(b);
+  }
+  return [...by.values()].map(g=>({...g,stays:g.stays.sort((a,b)=>String(b.checkIn).localeCompare(String(a.checkIn)))}));
+}
+async function deliverFiles(files,title){
+  const fs=files.map(x=>new File([x.text],x.name,{type:x.type}));
+  if(navigator.canShare&&navigator.canShare({files:fs})){try{await navigator.share({files:fs,title});return 'shared';}catch(e){if(e&&e.name==='AbortError')return 'cancelled';}}
+  for(const x of files){const a=h('a',{href:URL.createObjectURL(new Blob([x.text],{type:x.type})),download:x.name});document.body.appendChild(a);a.click();a.remove();}
+  return 'downloaded';
+}
+// A guest's own data: their stays as JSON and a CSV, never the ID photo.
+function guestFiles(g,stays){
+  const rows=stays.map(b=>{const x=JSON.parse(JSON.stringify(b));delete x.idProofImage;
+    const p=state.data.properties.find(q=>q.id===b.propertyId);x.property=p?p.name:'';return x;});
+  const slug=String(g.name||'guest').toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'')||'guest', day=today();
+  return [{name:`${slug}-${day}.json`,type:'application/json',text:JSON.stringify({exported_at:new Date().toISOString(),business:(acctSettings()||{}).name||'',guest:g.name,stays:rows},null,2)},
+          {name:`${slug}-${day}.csv`,type:'text/csv',text:csvOf(rows)}];
+}
+function renderGuestRequestModal(){
+  return modal('A guest’s request',()=>{
+    const w=div({'data-guest-request':'1',style:{display:'flex',flexDirection:'column',gap:10}});
+    const groups=guestMatches(gr.q), g=gr.key?groups.find(x=>x.key===gr.key)||null:null;
+    if(!g){
+      w.appendChild(div({style:{fontSize:13,lineHeight:1.5}},
+        'A guest may ask to see the details you keep about them, to correct them, or to have them erased. Find them by name or phone number.'));
+      const q=h('input',{type:'search','data-guest-q':'1',value:gr.q,placeholder:'Name, or 4+ digits of the phone',autocomplete:'off'});
+      const list=div({'data-guest-results':'1',style:{display:'flex',flexDirection:'column',gap:6}});
+      const draw=()=>{
+        list.innerHTML='';
+        const found=guestMatches(q.value);
+        if(q.value.trim().length>=2&&!found.length)list.appendChild(div({style:{fontSize:12.5,color:'var(--muted)'}},'No guest found. Stays whose details were already removed are not listed.'));
+        found.forEach(x=>list.appendChild(btn({className:'btn-ghost','data-guest-pick':x.key,style:{textAlign:'left',display:'flex',justifyContent:'space-between',gap:8},
+          onClick:()=>{gr.q=q.value;gr.key=x.key;gr.msg='';render();}},
+          span({style:{fontWeight:700}},x.name),span({style:{fontSize:12,color:'var(--muted)'}},`${x.stays.length} stay${x.stays.length===1?'':'s'}`))));
+      };
+      q.addEventListener('input',()=>{gr.q=q.value;draw();});
+      w.appendChild(q);w.appendChild(list);draw();
+      return w;
+    }
+    w.appendChild(btn({className:'btn-ghost btn-sm',style:{alignSelf:'flex-start'},onClick:()=>{gr.key=null;gr.msg='';render();}},'‹ Back to the search'));
+    w.appendChild(div({style:{fontSize:16,fontWeight:700}},g.name));
+    if(g.phone)w.appendChild(div({style:{fontSize:12.5,color:'var(--muted)',marginTop:-6}},g.phone));
+    const ticks=g.stays.map(b=>{
+      const cb=h('input',{type:'checkbox','data-guest-stay':b.id});cb.checked=true;
+      const p=state.data.properties.find(q=>q.id===b.propertyId);
+      w.appendChild(div({style:{display:'flex',alignItems:'center',gap:10,minHeight:44,borderBottom:'1px solid var(--border-soft)'}},
+        cb,div({style:{flex:1,minWidth:0}},div({style:{fontSize:13.5,fontWeight:600}},`${fmtDate(b.checkIn)} → ${fmtDate(b.checkOut)}`),
+          div({style:{fontSize:11.5,color:'var(--muted)'}},`${p?p.name:''}${b.status==='cancelled'?' · cancelled':''}`)),
+        btn({className:'btn-ghost btn-sm','data-guest-open':b.id,onClick:()=>setState({modal:'addBooking',editItem:b})},'Correct')));
+      return [b,cb];
+    });
+    const chosen=()=>ticks.filter(([,cb])=>cb.checked).map(([b])=>b);
+    const msg=div({'data-guest-msg':'1',style:{fontSize:12.5,lineHeight:1.5,minHeight:16}},gr.msg||'');
+    w.appendChild(btn({className:'btn-primary','data-guest-export':'1',style:{width:'100%',minHeight:46},onClick:async()=>{
+      const st=chosen(); if(!st.length){msg.textContent='Tick at least one stay.';return;}
+      const how=await deliverFiles(guestFiles(g,st),'Guest details');
+      if(how!=='cancelled')showToast(how==='shared'?'Ready to send':'Downloaded');
+    }},'Export their details'));
+    w.appendChild(div({style:{fontSize:11.5,color:'var(--muted)',lineHeight:1.45}},'A file of these stays for the guest (no ID photo). To correct a detail, tap Correct on the stay.'));
+    w.appendChild(btn({className:'btn-danger','data-guest-erase':'1',style:{width:'100%',minHeight:46},disabled:gr.busy,onClick:async e=>{
+      const b=e.currentTarget, st=chosen();
+      if(!st.length){msg.textContent='Tick at least one stay.';return;}
+      if(!confirm(`Erase ${g.name}’s details from ${st.length} stay${st.length===1?'':'s'}?\n\nThe name becomes “Guest (removed)”; phone, notes, ID and the ID photo on this phone go. Dates, amounts and receipt numbers stay. This cannot be undone.`))return;
+      const Y=window.StayLogSync; b.disabled=true; gr.busy=true;
+      try{
+        await Y.sync();                                   // a stay made offline reaches the server first
+        const n=Number(await Y.eraseGuest(st.map(x=>x.id)));
+        await Y.sync();                                   // and comes back anonymised (its ID photo dropped)
+        gr.busy=false;
+        if(n<st.length){gr.msg=`Erased ${n} of ${st.length}. The rest are not on the server yet — open StayLog with the internet and try again.`;render();return;}
+        gr.key=null;gr.q='';gr.msg='';closeModal();showToast(`${g.name}’s details erased`);
+      }catch(err){gr.busy=false;b.disabled=false;msg.style.color='var(--danger)';msg.textContent='Could not erase — '+(err.message||err)+'. It needs the internet.';}
+    }},gr.busy?'Erasing…':'Erase their details'));
+    w.appendChild(msg);
     return w;
   });
 }
@@ -2730,7 +2864,7 @@ function bookingCard(b){   // dense row; expands into the full detail
   row.appendChild(div({style:{flex:1,minWidth:0}},
     div({style:{fontSize:13.5,fontWeight:700,whiteSpace:'nowrap',overflow:'hidden',textOverflow:'ellipsis'}},b.guestName),
     div({style:{fontSize:11.5,color:'var(--muted)',marginTop:1,whiteSpace:'nowrap',overflow:'hidden',textOverflow:'ellipsis'}},
-      `${nights} night${nights===1?'':'s'} · ${b.source||'Direct'}${isImported(b)?' · imported':''}${prop&&state.filterProp==='all'?' · '+prop.name:''}`)
+      `${nights} night${nights===1?'':'s'} · ${b.source||'Direct'}${isImported(b)?' · imported':''}${b.anonymisedAt?' · details removed':''}${prop&&state.filterProp==='all'?' · '+prop.name:''}`)
   ));
   // An imported stay arrives with no amount; "₹0 paid" would be a false statement.
   const noAmount=isImported(b)&&(b.totalAmount===''||b.totalAmount==null);
@@ -5464,7 +5598,10 @@ function staffPanel(){
       btn({className:'btn-danger btn-sm',style:{padding:'5px 9px'},onClick:()=>{
         const nLoans=state.data.loans.filter(l=>l.staffId===s.id).length;
         if(nLoans>0){alert(`${s.name} has ${nLoans} loan record${nLoans>1?'s':''}. Delete or write off the loans first.`);return;}
-        if(confirm(`Remove ${s.name} from the staff list?`))mutateData(d=>d.staff=d.staff.filter(x=>x.id!==s.id));
+        if(!confirm(`Remove ${s.name} from the staff list?`+staffRemovalNote()))return;
+        mutateData(d=>d.staff=d.staff.filter(x=>x.id!==s.id));
+        // v83: the owner may erase the details now rather than wait the years
+        if(inNewModel()&&isOwner()&&window.StayLogSync.eraseStaff)showToast(`${s.name} removed`,'Erase details now',()=>eraseStaffNow(s));
       }},ico('trash',{style:{fontSize:14}}))
     ));
     card.appendChild(row);
@@ -6734,6 +6871,7 @@ function render(){
   else if(state.modal==='start')    {currentModal=renderStartModal();     document.body.appendChild(currentModal);}
   else if(state.modal==='legal')    {currentModal=renderLegalModal();     document.body.appendChild(currentModal);}
   else if(state.modal==='exportAll'){currentModal=renderExportModal();    document.body.appendChild(currentModal);}
+  else if(state.modal==='guestRequest'){currentModal=renderGuestRequestModal();document.body.appendChild(currentModal);}
   else if(state.modal==='activeProps'){currentModal=renderActivePropsModal();document.body.appendChild(currentModal);}
   else if(state.modal==='admin')    {currentModal=renderAdminModal();     document.body.appendChild(currentModal);}
   else if(state.modal==='legalAccept'){currentModal=renderLegalAcceptModal();document.body.appendChild(currentModal);}

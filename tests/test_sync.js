@@ -36,7 +36,7 @@ for (const m of schema.matchAll(/create table if not exists stay\.(\w+) \(([\s\S
   }
 }
 // later scripts' added columns on top (07-staff.sql: works_at, …)
-for (const f of fs.readdirSync(path.join(ROOT, 'supabase/stay')).filter(f => /^0[4-9]-.*\.sql$/.test(f)).sort())
+for (const f of fs.readdirSync(path.join(ROOT, 'supabase/stay')).filter(f => /^(0[4-9]|1[0-9])-.*\.sql$/.test(f)).sort())
   for (const m of fs.readFileSync(path.join(ROOT, 'supabase/stay', f), 'utf8').matchAll(/alter table stay\.(\w+) add column if not exists (\w+) ([a-z]+(?:\[\])?)([^;]*);/g)) {
     if (!COLS[m[1]] || COLS[m[1]].includes(m[2])) continue;
     COLS[m[1]].push(m[2]);
