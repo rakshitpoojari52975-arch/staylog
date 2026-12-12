@@ -8,7 +8,7 @@
 // ─── Build ────────────────────────────────────────────────────────────────────
 // Bump BOTH of these together. This date sat at 28 Sept through a dozen
 // releases and was read, reasonably, as proof the upload had not landed.
-const APP_VERSION='v83', APP_BUILT='12 Dec 2026';
+const APP_VERSION='v84', APP_BUILT='12 Dec 2026';
 // The CACHE_NAME of the sw.js released with this app.js. Every release bumps
 // APP_VERSION and CACHE_NAME together, so one is derived from the other rather
 // than being a fourth thing to forget; the tests fail if they ever disagree.
@@ -1853,6 +1853,7 @@ function renderAccountModal(){
       }catch(e){ac.busy=false;ac.err=e.message||String(e);render();}
     }},ac.busy?'Saving…':'Save'));
     const rs=retentionSection(); if(rs)w.appendChild(rs);
+    const dsec=deletionSection(); if(dsec)w.appendChild(dsec);
     if(isOwner()&&Y&&Y.supportState)w.appendChild(privacySection());
     return w;
   };
@@ -1871,7 +1872,8 @@ const ACT_LABELS={'members.insert':'Team member added','members.update':'Team me
   'accounts.update':'Account settings changed','export_everything':'Everything exported','backup_restored':'A backup was restored on a phone',
   'backup_passphrase_changed':'Backup passphrase changed','backup_file_saved':'Backup file saved',
   'support_granted':'Support access allowed','support_revoked':'Support access stopped','support_read':'Support read your records',
-  'retention_run':'Old guest details removed, as you set','guest_erased':'A guest’s details were erased','staff_erased':'A staff member’s details were erased'};
+  'retention_run':'Old guest details removed, as you set','deletion_requested':'Deleting the account was asked for',
+  'deletion_cancelled':'Deleting the account was cancelled','guest_erased':'A guest’s details were erased','staff_erased':'A staff member’s details were erased'};
 const sp={state:null,activity:null,err:'',busy:false,at:0};
 function privacySection(){
   const box=div({'data-privacy':'1',style:{display:'flex',flexDirection:'column',gap:8,marginTop:8,paddingTop:10,borderTop:'1px solid var(--border-soft)'}});
@@ -2029,6 +2031,88 @@ function planBanner(){
     return box('trial',`Your free trial ends in ${p.days_left} day${p.days_left===1?'':'s'}.${STORE_BUILD?' Your data stays safe either way.':' Subscribe in Account settings to keep adding bookings — your data stays safe either way.'}`,
       isOwner()?b('Account settings',()=>setState({modal:'account'}),'data-plan-settings'):null);
   return null;
+}
+
+// ─── Deleting an account (v84, 19-deletion.sql) ──────────────────────────────
+// Due 180 days after an account became read-only, or 30 days after its owner
+// asked. For now every deletion waits for the platform admin (⋯ → All
+// accounts → Deletions waiting). Never Raaya Vasyam (plan owner): the server
+// refuses it, and these screens do not offer it.
+const deletionState=()=>{try{const Y=window.StayLogSync;return inNewModel()&&Y&&Y.deletion?Y.deletion():null;}catch(e){return null;}};
+const fmtWhen=iso=>iso?fmtDate(isoOf(new Date(iso))):'';
+function deletionBanner(){
+  const d=deletionState();
+  if(!d||!d.due_at||d.days_left==null||d.days_left>30)return null;
+  const asked=d.reason==='requested';
+  const acts=[];
+  if(asked&&isOwner())acts.push(btn({className:'btn-ghost btn-sm','data-delete-banner-cancel':'1',onClick:async e=>{
+    const b=e.currentTarget;b.disabled=true;
+    try{await window.StayLogSync.cancelDeletion();showToast('Deletion cancelled');render();}catch(err){b.disabled=false;alert(err.message||err);}
+  }},'Cancel the deletion'));
+  if(!asked&&isOwner())acts.push(btn({className:'btn-ghost btn-sm','data-delete-banner-export':'1',onClick:()=>setState({modal:'exportAll'})},'Export everything'));
+  return div({'data-delete-banner':d.reason,style:{margin:'8px 12px 0',padding:'11px 13px',borderRadius:'var(--radius-sm)',border:'1px solid var(--danger)',
+    background:'var(--danger-light)',fontSize:13.5,lineHeight:1.5,color:'var(--text)'}},
+    div({},asked?`This account will be deleted on ${fmtWhen(d.due_at)}, as you asked.`
+      :STORE_BUILD?`This account will be deleted on ${fmtWhen(d.due_at)}. Export everything first if you want a copy.`
+        :`This account will be deleted on ${fmtWhen(d.due_at)}. Choose a plan in Account settings to keep it, or export everything first.`),
+    acts.length?div({style:{display:'flex',gap:8,marginTop:8,flexWrap:'wrap'}},...acts):null);
+}
+function deletionSection(){
+  const d=deletionState(), Y=window.StayLogSync;
+  if(!d||!d.can_request||!Y||!Y.requestDeletion)return null;
+  const w=div({'data-delete-account':'1',style:{display:'flex',flexDirection:'column',gap:8,paddingTop:12,marginTop:4,borderTop:'1px solid var(--border-soft)'}},
+    div({className:'label'},'Delete this account'));
+  const msg=div({style:{fontSize:12.5,minHeight:16,color:'var(--danger)'}});
+  if(d.requested_at){
+    w.appendChild(div({'data-delete-when':'1',style:{fontSize:13.5,lineHeight:1.5}},`You asked to delete this account. It will be deleted on ${fmtWhen(d.due_at)}.`));
+    w.appendChild(btn({className:'btn-ghost','data-delete-cancel':'1',style:{width:'100%'},onClick:async e=>{
+      const b=e.currentTarget;b.disabled=true;
+      try{await Y.cancelDeletion();showToast('Deletion cancelled');render();}catch(err){b.disabled=false;msg.textContent=err.message||String(err);}
+    }},'Cancel the deletion'));
+    w.appendChild(msg);
+    return w;
+  }
+  const code=(acctSettings()||{}).code||'';
+  w.appendChild(div({style:{fontSize:12.5,color:'var(--muted)',lineHeight:1.5}},
+    `Everything in it — properties, bookings and guest details, expenses, staff, loans, the team — is deleted 30 days after you ask, and the logins of your staff and team with it. You can cancel any time before then. Invoices for your plan are kept, as tax law requires. Export everything first if you want a copy.`));
+  const typed=h('input',{type:'text','data-delete-code':'1',autocomplete:'off',autocapitalize:'none',placeholder:`Type the account code (${code}) to confirm`});
+  const pin=h('input',{type:'password',inputmode:'numeric','data-delete-pin':'1',autocomplete:'off',placeholder:'Your PIN',maxLength:8});
+  w.appendChild(typed);w.appendChild(pin);w.appendChild(msg);
+  w.appendChild(btn({className:'btn-danger','data-delete-go':'1',style:{width:'100%',minHeight:46},onClick:async e=>{
+    const b=e.currentTarget;
+    if(typed.value.trim().toLowerCase()!==code){msg.textContent='Type the account code exactly to confirm.';return;}
+    if(!(await checkPin(pin.value))){msg.textContent='That PIN is not right.';pin.value='';return;}
+    b.disabled=true;
+    try{const r=await Y.requestDeletion(typed.value.trim());showToast(`This account will be deleted on ${fmtWhen(r&&r.due_at)}`);render();}
+    catch(err){b.disabled=false;msg.textContent=err.message||String(err);}
+  }},'Delete this account'));
+  return w;
+}
+// The platform admin's hold list: due within 7 days. Hold 30 days, or Delete
+// (typed by its code); the daily sweep carries a deletion out, so until then a
+// Hold undoes it. Never a guest detail here.
+function adminDeletionsBlock(act){
+  const list=adm.deletions||[];
+  if(!list.length)return null;
+  const card=div({'data-admin-deletions':'1',style:{border:'1px solid var(--danger)',borderRadius:'var(--radius-sm)',padding:'10px 12px',display:'flex',flexDirection:'column',gap:8}},
+    div({style:{fontWeight:700,fontSize:14}},'Deletions waiting'),
+    div({style:{fontSize:12,color:'var(--muted)',lineHeight:1.45}},'Nothing is deleted until you choose Delete. The daily run then does it; Hold undoes it until then.'));
+  list.forEach(x=>{
+    const row=div({'data-admin-deletion':x.id,style:{borderTop:'1px solid var(--border-soft)',paddingTop:8,display:'flex',flexDirection:'column',gap:6}},
+      div({style:{fontWeight:600,fontSize:13.5}},`${x.name} · ${x.code}${x.owner?' · '+x.owner:''}`),
+      div({style:{fontSize:12.5,color:'var(--muted)',lineHeight:1.45}},
+        `${x.reason==='requested'?`Its owner asked on ${fmtWhen(x.requested_at)}`:`Read-only since ${fmtWhen(x.inactive_since)}`} · due ${fmtWhen(x.due_at)}`
+        +(x.held_until?` · held until ${fmtWhen(x.held_until)}`:'')+(x.confirmed_at?' · deletion confirmed: at the next daily run':'')));
+    row.appendChild(div({style:{display:'flex',gap:8,flexWrap:'wrap'}},
+      btn({className:'btn-ghost btn-sm','data-del-hold':x.id,onClick:()=>{
+        if(confirm(`Hold ${x.name} for 30 days?${x.confirmed_at?' This undoes the deletion.':''}`))act(()=>window.StayLogSync.admin.holdDeletion(x.id,30),'Held for 30 days');}},'Hold 30 days'),
+      x.confirmed_at?null:btn({className:'btn-danger btn-sm','data-del-confirm':x.id,onClick:()=>{
+        const typed=prompt(`Delete ${x.name} and everything in it at the next daily run? Type its code (${x.code}) to confirm.`);
+        if(typed==null)return;
+        act(()=>window.StayLogSync.admin.confirmDeletion(x.id,typed.trim()),'Deletion confirmed — it happens at the next daily run');}},'Delete')));
+    card.appendChild(row);
+  });
+  return card;
 }
 
 // The plan in Account settings.
@@ -2424,6 +2508,8 @@ async function loadAdmin(){
   catch{adm.plans=null;adm.settings=null;adm.billing={};}
   // v77: accounts that have allowed support access (before 15: none)
   try{adm.support=A.supportAccounts?await A.supportAccounts():[];}catch{adm.support=[];}
+  // v84: deletions waiting for a decision (before 19-deletion.sql: none)
+  try{adm.deletions=A.deletionQueue?await A.deletionQueue():[];}catch{adm.deletions=[];}
   if(state.modal==='admin')render();
 }
 // Support access (v77): only accounts whose owner has allowed it, only through
@@ -2508,6 +2594,7 @@ function renderAdminModal(){
     if(!adm.list){w.appendChild(div({style:{color:'var(--muted)',fontSize:13}},'Loading…'));return w;}
     const act=async(fn,ok)=>{adm.busy=true;try{await fn();showToast(ok);}catch(e){alert(e.message||e);}adm.busy=false;adm.list=null;loadAdmin();};
     adminBillingBlocks(act).forEach(x=>w.appendChild(x));
+    const dq=adminDeletionsBlock(act); if(dq)w.appendChild(dq);
     w.appendChild(adminSupportBlock());
     adm.list.forEach(a=>{
       const card=div({'data-admin-account':a.id,style:{border:'1px solid var(--border)',borderRadius:'var(--radius-sm)',padding:'10px 12px'}});
@@ -6836,6 +6923,7 @@ function render(){
   const rtb=retiredBanner(); if(rtb)app.appendChild(rtb);
   const swb=swBanner(); if(swb)app.appendChild(swb);
   const pb=planBanner(); if(pb)app.appendChild(pb);
+  const db_=deletionBanner(); if(db_)app.appendChild(db_);
   const main=div({'data-main':'1',style:{flex:1,paddingBottom:'calc(var(--nav-top, 80px) + 20px)'}});
   if(state.tab==='dashboard') main.appendChild(renderDashboard());
   else if(state.tab==='bookings') main.appendChild(renderBookings());

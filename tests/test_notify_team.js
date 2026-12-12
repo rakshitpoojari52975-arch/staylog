@@ -217,6 +217,39 @@ const post = (body, headers = {}) => new Request('https://proj.supabase.co/funct
     await daily(W);
     ok('before 12-plans.sql (no plan columns, no function): every account gets its reminders as before', (await got(W, iphone)).some(m => /arriving/.test(m.title))); }
 
+  console.log('\n— an account about to be deleted (v84) —');
+  { const day = n => new Date(Date.parse('2026-10-20T13:00:00Z') - n * 86400e3).toISOString();
+    const roOnly = W => { const real = W.fetch; W.fetch = (url, init) => /\/rest\/v1\/rpc\/accounts_can_write/.test(url)
+      ? Promise.resolve(new Response(JSON.stringify(JSON.parse(init.body).p_accounts.map(a => ({ account_id: a, can_write: a !== ACC2 }))), { status: 200 }))
+      : real(url, init); };
+    const W = world(base({ bookings: [B({ id: 'ny1', account_id: ACC2, property_id: 'q1', check_in: '2026-10-21', check_out: '2026-10-22' })] }));
+    roOnly(W);
+    Object.assign(W.stay.accounts[1], { plan: 'trial', status: 'expired', inactive_since: day(160) });
+    await daily(W, Date.parse('2026-10-20T13:00:00Z'));
+    let other = await titles(W, otherPhone);
+    ok('read-only 160 days: its owner hears it will be deleted, and when (day 180)', other.length === 1
+      && /^Your StayLog account will be deleted on \d+ \w+ \| It has been read-only since/.test(other[0]), other);
+    ok('…nothing else (still no arrival reminder for a read-only account)', !other.some(t => /arriving/i.test(t)));
+    await daily(W, Date.parse('2026-10-20T14:00:00Z'));
+    ok('…once', (await titles(W, otherPhone)).length === 1);
+    Object.assign(W.stay.accounts[1], { inactive_since: day(174) });
+    await daily(W, Date.parse('2026-10-20T15:00:00Z'));
+    ok('…and again at 173 days', (await titles(W, otherPhone)).length === 2);
+    const W2 = world(base());
+    Object.assign(W2.stay.accounts[0], { deletion_requested_at: day(25) });
+    await daily(W2, Date.parse('2026-10-20T13:00:00Z'));
+    const own = await titles(W2, iphone), mgr = await titles(W2, mgrPhone);
+    ok('asked for 25 days ago: the owner is reminded, with a way back', own.some(t => /will be deleted on .*As you asked\. If that was a mistake, cancel it/.test(t)), own);
+    ok('…not a manager', !mgr.some(t => /deleted/.test(t)), mgr);
+    const W3 = world(base());
+    Object.assign(W3.stay.accounts[0], { deletion_requested_at: day(10) });
+    await daily(W3, Date.parse('2026-10-20T13:00:00Z'));
+    ok('asked for 10 days ago: not yet (the last 7 days only)', !(await titles(W3, iphone)).some(t => /deleted/.test(t)));
+    const W4 = world(base());
+    Object.assign(W4.stay.accounts[0], { plan: 'owner', deletion_requested_at: day(25), inactive_since: day(170) });
+    await daily(W4, Date.parse('2026-10-20T13:00:00Z'));
+    ok('plan owner: never', !(await titles(W4, iphone)).some(t => /deleted/.test(t))); }
+
   console.log('\n— Send test —');
   { const W = world(base());
     let r = await (await F.handle(post({ job: 'test', endpoint: ipad.row.endpoint }, { authorization: 'Bearer tok-owner' }), ENV, W.fetch, NOW)).json();

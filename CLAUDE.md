@@ -18,8 +18,8 @@ commands are in **`tests/README.md`**; SQL and Edge Function setup in
 has been live since the switch-over on 15 Nov 2026; trial and paid plans,
 billing, the audit log, support access and encrypted columns are built (v73–
 v79); v80–v82 were a clean-up; v83 is Stage 5a (retention and guests'
-rights). **Next: Stage 5b (deleting accounts) as v84**, then the clean-up
-items he approved (12 Dec 2026), one PR each: remove the ID photo upload,
+rights); v84 is Stage 5b (deleting accounts). **Next: the clean-up items he
+approved (12 Dec 2026), one PR each: remove the ID photo upload,
 Export everything without Wi-Fi / bank / UPI / arrival instructions, personal
 data out of the repo (her full name, the old username, his address into
 `platform_settings`; the business email waits for him), the plain-PIN fallback
@@ -127,6 +127,22 @@ before removing fallbacks for scripts already run.
   the owner only, any plan, read-only included. Counts only in the activity
   log. `min_version` 83: a phone drops an anonymised booking's ID photo
   (`sync.js` `keepLocal`) — only phones hold photos.
+- **Deleting accounts** (`19-deletion.sql`, v84): due 180 days after an
+  account became read-only (`inactive_since`, while it cannot write) or 30
+  days after its owner asked (`request_deletion(acct, code)`, typed code;
+  `cancel_deletion` any time before). `stay.deletion_due` / `deletion_state`.
+  **For now nothing is deleted automatically**: due within 7 days → the
+  platform admin's `deletion_queue`; `hold_deletion` (30 days; undoes a
+  confirmation) or `confirm_deletion(acct, code)`, both in the admin audit;
+  the billing sweep's `delete_confirmed()` (service role) then runs
+  `delete_account_data`: every business row, members, logins queued for Auth
+  (staff, and members in no other account and not platform admins); invoices,
+  billing events, trial fingerprints, the audit logs kept; the account row a
+  tombstone ("Deleted account", `deleted_at`, code reserved). **Never plan
+  owner** — every function refuses it, the deletion checks again. notify's
+  `deletion` alert (owners): at 150 and 173 days of read-only (read-only
+  accounts get this and nothing else), and in the last 7 days of an asked
+  deletion.
 - **Her marks become wage lines on the server, at once** (`on_mark` →
   `process_mark`): `wag_<staff>_<yyyymmdd>` for attendance, the mark's id for
   utensils; the mark is stamped with the line's id. No rate → held, released
@@ -158,7 +174,7 @@ and re-running any of them changes nothing** (`tests/test_sql_rerun.js`).
 → `04-phase2` → `05-migrate` → `06-property-texts` → `07-staff` →
 `08-team` → `09-calendar` → `10-onboarding` → `11-legal` → `12-plans` →
 `13-billing` → `14-paid-on` (a note) → `15-privacy` → `16-encryption` →
-`17-upi` → `18-retention` → **`check.sql`** (every row `ok`). The table of what each holds is
+`17-upi` → `18-retention` → `19-deletion` → **`check.sql`** (every row `ok`). The table of what each holds is
 in `supabase/README.md`.
 
 Rules for SQL:
@@ -209,7 +225,7 @@ cron and webhooks: `supabase/README.md` and each function's README.
 - **Cron**: notify hourly (`0 * * * *`, `{"job":"daily"}`; each account from
   9 AM on its own clock, every reminder once a day); ical-sync every 30
   minutes; billing's sweep daily (plans, the audit log's housekeeping, then
-  `retention_run` and the queued Auth deletions). **Webhooks** on `stay.attendance` and
+  `retention_run`, `delete_confirmed` and the queued Auth deletions). **Webhooks** on `stay.attendance` and
   `stay.utensil_marks` → notify.
 - Accounts that cannot write (trial or plan ended) are skipped by notify and
   ical-sync, logged.
@@ -355,6 +371,15 @@ stays ticked, **Export their details** (JSON + CSV, never the ID photo),
 `erase_guest`, sync; fewer erased than asked is said). An anonymised stay says
 "details removed". Removing a staff member says when their details go, then
 offers **Erase details now** (`erase_staff`).
+
+**Deleting an account** (v84). Account settings → **Delete this account**
+(`deletionSection`; owner, never plan owner): the account code typed and the
+PIN → `request_deletion`; then the date and **Cancel the deletion**.
+`deletionBanner` in the last 30 days ("will be deleted on …": Cancel when
+asked for, Export everything when expired; a store build never mentions a
+plan). ⋯ → All accounts → **Deletions waiting** (`adminDeletionsBlock`): why
+and when, **Hold 30 days**, **Delete** (its code typed; carried out at the
+next daily run).
 
 **Privacy.** The audit log is append-only (team changes, invites by a hash of
 the code — **never the code**, settings field names, app events as counts,

@@ -462,6 +462,8 @@
     // v75: billing (owners only: sales open?, the plan bought, cancelling,
     // an order waiting for Razorpay). Null for anyone else, or before 13.
     try { const bs = await rpc('billing_state', { p_account: account }); S.billing = bs || null; } catch {}
+    // v84: when (and why) this account would be deleted (19-deletion.sql; before it, unknown)
+    try { const ds = await rpc('deletion_state', { p_account: account }); S.deletion = ds || null; } catch {}
   }
 
   async function pull(account, touched) {
@@ -943,6 +945,18 @@
       await this.refreshPlan();
     },
     billing: () => (S && S.billing) || null,
+    // v84: the account's deletion clock, and the owner asking or cancelling
+    deletion: () => (S && S.deletion) || null,
+    async requestDeletion(code) {
+      const m = model(); if (!m) throw new Error('Not switched over yet');
+      const ds = await rpc('request_deletion', { p_account: m.account, p_code: code });
+      await loadState(); S.deletion = ds || null; await persist(); changed(); return ds;
+    },
+    async cancelDeletion() {
+      const m = model(); if (!m) throw new Error('Not switched over yet');
+      const ds = await rpc('cancel_deletion', { p_account: m.account });
+      await loadState(); S.deletion = ds || null; await persist(); changed(); return ds;
+    },
     // v77: support access (owner), the account's activity log, and the events
     // the app reports itself (an export, a restore). 15-privacy.sql.
     supportState() { const m = model(); return m ? rpc('support_state', { p_account: m.account }) : Promise.resolve(null); },
@@ -970,6 +984,10 @@
       saveSettings: s => rpc('admin_save_settings', { p: s }),
       billing: () => rpc('admin_billing', {}),
       supportAccounts: () => rpc('support_accounts', {}),
+      // v84: deletions waiting for the platform admin
+      deletionQueue: () => rpc('deletion_queue', {}),
+      holdDeletion: (account, days) => rpc('hold_deletion', { p_account: account, p_days: days || 30 }),
+      confirmDeletion: (account, code) => rpc('confirm_deletion', { p_account: account, p_code: code }),
       supportRead: (account, table) => rpc('support_read', { p_account: account, p_table: table, p_limit: 50 }),
       accounts: () => rpc('admin_accounts', {}),
       extendTrial: (account, days) => rpc('admin_extend_trial', { p_account: account, p_days: days }),

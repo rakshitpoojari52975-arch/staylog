@@ -32,6 +32,7 @@ Every script is run by hand in the **SQL editor** and is safe to run twice.
 | 16 | `stay/16-encryption.sql` | encrypted columns (needs Vault); starting is separate |
 | 17 | `stay/17-upi.sql` | encrypts stored UPI details if encryption is on |
 | 18 | `stay/18-retention.sql` | guest / staff details anonymised after the account's years; a guest's request; min_version 83 |
+| 19 | `stay/19-deletion.sql` | deleting accounts: the 180-day / 30-day clock, the admin's hold list, the deletion itself |
 |   | `stay/check.sql` | **run last: every row should say `ok`** |
 
 Re-running any one of them, or all of them in order, changes nothing
@@ -99,7 +100,7 @@ screenshot — `tests/test_secrets.js` and `tests/test_push_keys.js` check):
 |---|---|---|---|---|
 | reminders | `0 * * * *` (hourly; each account from 9 AM on its own clock) | `notify` | `{"job":"daily"}` | `PUSH_CRON_SECRET` |
 | calendars | `*/30 * * * *` | `ical-sync` | `{}` | `ICAL_CRON_SECRET` |
-| billing sweep | once a day, any hour | `billing` | `{"job":"sweep"}` | `PUSH_CRON_SECRET` (plans, the audit log, then retention: anonymising and deleting the logins it queued) |
+| billing sweep | once a day, any hour | `billing` | `{"job":"sweep"}` | `PUSH_CRON_SECRET` (plans, the audit log, retention, confirmed account deletions, then the logins they queued) |
 
 **Webhooks** (Database → Webhooks), both to `notify`, POST, events Insert and
 Update, header `x-cron-secret: PUSH_CRON_SECRET`:

@@ -12,6 +12,7 @@ Sends push notifications and writes each one to the in-app inbox:
 | stale | a device's changes have waited over 2 days to go up | that device's person |
 | syncConflict | a device has a change to look at | that device's person |
 | trial | the free trial ends tomorrow | owners |
+| deletion | the account will be deleted: at 150 and 173 days of read-only, and in the last 7 days of a deletion its owner asked for | owners (read-only accounts get this, nothing else) |
 | test | **Send test** in the app's ⋯ menu | only the device that asked |
 
 They are reminders only: everything they point at is already on Home and on
