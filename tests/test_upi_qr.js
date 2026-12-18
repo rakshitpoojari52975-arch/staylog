@@ -258,7 +258,7 @@ const SEED = (props, bookings) => ({ properties: props, staff: [], loans: [], ex
     ok('new encrypted backups leave it out', /\(copy\.properties \|\| \[\]\)\.forEach\(p => \{ delete p\.upiQr; \}\)/.test(bk));
     const app = fs.readFileSync(path.join(ROOT, 'app.js'), 'utf8');
     const uses = app.split('\n').map((l, i) => [i + 1, l]).filter(([, l]) => /\bupiQr\b/.test(l))
-      .filter(([, l]) => !/delete p\.upiQr|qrs\[p\.id\]|if\(f\.upiQr&&!String\(f\.upiId|readOldUpiQr\(f\.upiQr\)/.test(l));
+      .filter(([, l]) => !/delete p\.upiQr|'signature','upiQr'\];   \/\/ the last two: images|qrs\[p\.id\]|if\(f\.upiQr&&!String\(f\.upiId|readOldUpiQr\(f\.upiQr\)/.test(l));
     ok('app.js reads the old image nowhere but the one-time move (and export / restore keep it out)', uses.length === 0, uses);
     ok('no SQL in this release touches upi_qr', !fs.readdirSync(path.join(ROOT, 'supabase/stay')).some(f => /^2\d-/.test(f))); }
 

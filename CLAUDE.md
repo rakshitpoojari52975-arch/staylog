@@ -19,9 +19,9 @@ has been live since the switch-over on 15 Nov 2026; trial and paid plans,
 billing, the audit log, support access and encrypted columns are built (v73–
 v79); v80–v82 were a clean-up; v83 is Stage 5a (retention and guests'
 rights); v84 is Stage 5b (deleting accounts); v85 removed the ID photo upload;
-v86 is the amount-filled UPI QR (the uploaded QR image retired).
-**Next: the clean-up items he approved (12 Dec 2026), one PR each:
-Export everything without Wi-Fi / bank / UPI / arrival instructions, personal
+v86 is the amount-filled UPI QR (the uploaded QR image retired); v87 keeps
+Wi-Fi, bank, UPI and arrival instructions out of Export everything.
+**Next: the clean-up items he approved (12 Dec 2026), one PR each: personal
 data out of the repo (her full name, the old username, his address into
 `platform_settings`; the business email waits for him), the plain-PIN fallback
 (once no phone is older than v61), splitting `app.js`. The legal pages wait for
@@ -408,8 +408,9 @@ the code — **never the code**, settings field names, app events as counts,
 support grants and reads, sign-ins). Support access: the owner allows 7 days;
 the admin reads allowed tables through `support_read`, never secrets or
 encrypted columns; each read logged. **Export everything** (owner, behind
-the PIN): JSON + CSVs, never ID photos, signatures or QR images; it is not a
-backup.
+the PIN): JSON + CSVs, never ID photos, signatures or QR images, nor a
+property's Wi-Fi, bank or UPI details or arrival instructions
+(`EXPORT_LEFT_OUT`, v87); it is not a backup.
 
 **Encrypted backup** (`backup.js`) is the only backup: a passphrase (≥ 12,
 never stored) → PBKDF2-SHA256 600,000 → AES-256-GCM, a fresh IV each time;

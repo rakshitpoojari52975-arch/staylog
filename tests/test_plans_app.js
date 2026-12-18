@@ -69,7 +69,8 @@ const STUB = o => `(function(){
       if(n==='apply_change')return{data:{status:'ok',row:{...a.p_row,version:1,updated_at:new Date().toISOString(),deleted_at:null,legacy:null}},error:null};
       return{data:null,error:null};}}),
   })};})();`;
-const DATA = { properties: [{ id: 'p1', name: 'Sea Breeze' }, { id: 'p2', name: 'Hill View' }], staff: [], loans: [], expenses: [], attendance: [],
+const DATA = { properties: [{ id: 'p1', name: 'Sea Breeze', wifiName: 'SeaNet', wifiPassword: 'WIFI-SECRET', bankDetails: 'BANK-SECRET', upiId: 'upi.secret@fakebank',
+    upiPayee: 'Payee', arrivalInstructions: 'KEY-UNDER-POT', signature: 'data:image/png;base64,SIG', upiQr: 'data:image/png;base64,QR' }, { id: 'p2', name: 'Hill View' }], staff: [], loans: [], expenses: [], attendance: [],
   bookings: [{ id: 'b1', propertyId: 'p1', guestName: 'Anita Rao', phone: '9876543210', checkIn: D(1), checkOut: D(3), guests: 2, totalAmount: 6000, paid: 1000,
     source: 'Direct', status: 'confirmed', msgSent: {}, idProofType: 'Passport', idProofNumber: 'Z1234567', idProofImage: 'data:image/png;base64,AAAA' },
     { id: 'b2', propertyId: 'p2', guestName: 'Kiran', phone: '9876500000', checkIn: D(4), checkOut: D(6), guests: 2, totalAmount: 5000, paid: 0,
@@ -143,6 +144,7 @@ const DATA = { properties: [{ id: 'p1', name: 'Sea Breeze' }, { id: 'p2', name: 
     ok('⋯ offers Export everything', await page.evaluate(() => { state.modal = 'menu'; render(); return /Export everything/.test(document.body.innerText); }));
     await page.evaluate(() => closeModal());
     await page.click('[data-plan-export]'); await page.waitForTimeout(150);
+    ok('v87: it says Wi-Fi, bank and UPI details and arrival instructions are left out', /Wi-Fi, bank and UPI details, arrival instructions and signature/.test(await page.locator('[data-export]').innerText()));
     ok('it warns that the files are readable, and asks for the PIN', /readable by anyone/.test(await page.locator('[data-export]').innerText()) && await page.locator('[data-export-pin]').count() === 1);
     await page.fill('[data-export-pin]', '9999'); await page.click('[data-export-go]'); await page.waitForTimeout(300);
     ok('a wrong PIN: nothing exported', /not right/.test(await page.locator('[data-export]').innerText()));
@@ -156,6 +158,10 @@ const DATA = { properties: [{ id: 'p1', name: 'Sea Breeze' }, { id: 'p2', name: 
     const json = files && JSON.parse(files.find(f => f.name.endsWith('.json')).text);
     ok('the JSON holds everything, guest details included', json && json.data.bookings.length === 2 && json.data.bookings[0].guestName === 'Anita Rao' && json.data.bookings[0].idProofNumber === 'Z1234567');
     ok('…but never the ID photo', files && !files.some(f => /idProofImage|data:image/.test(f.text)));
+    const pj = json && json.data.properties[0], pcsv = files && files.find(f => f.name.includes('-properties-')).text;
+    ok('v87: no Wi-Fi, bank or UPI details, arrival instructions or signature, in the JSON or the CSV',
+      pj && pj.name === 'Sea Breeze' && ['wifiName', 'wifiPassword', 'bankDetails', 'upiId', 'upiPayee', 'arrivalInstructions', 'signature', 'upiQr'].every(k => !(k in pj))
+      && !/WIFI-SECRET|BANK-SECRET|upi\.secret@fakebank|KEY-UNDER-POT|wifiPassword|bankDetails|arrivalInstructions|upiId/.test(files.map(f => f.text).join('\n')), pj);
     const csv = files && files.find(f => f.name.includes('-bookings-')).text;
     ok('the bookings CSV: a header and a line per booking', csv && csv.split('\n').length === 3 && /guestName/.test(csv.split('\n')[0]), csv && csv.slice(0, 200));
     ok('no page errors', errs.length === 0, errs);
