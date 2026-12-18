@@ -8,7 +8,7 @@
 // ─── Build ────────────────────────────────────────────────────────────────────
 // Bump BOTH of these together. This date sat at 28 Sept through a dozen
 // releases and was read, reasonably, as proof the upload had not landed.
-const APP_VERSION='v86', APP_BUILT='12 Dec 2026';
+const APP_VERSION='v87', APP_BUILT='18 Dec 2026';
 // The CACHE_NAME of the sw.js released with this app.js. Every release bumps
 // APP_VERSION and CACHE_NAME together, so one is derived from the other rather
 // than being a fourth thing to forget; the tests fail if they ever disagree.
@@ -2313,11 +2313,16 @@ function renderActivePropsModal(){
 // a CSV per table — readable, so behind the PIN, and never the ID photos
 // (they stay on this phone). Always available, read-only or not. It reverses
 // the old "no readable export" rule on Rakshit's instruction (21 Nov 2026).
+// v87: nor the property's secrets — Wi-Fi, bank and UPI details, arrival
+// instructions (where the key is) — which a readable file must not carry
+// (his decision, 12 Dec 2026). They stay with the property, encrypted.
 const EXPORT_TABLES=['properties','bookings','expenses','staff','loans'];
+const EXPORT_LEFT_OUT=['wifiName','wifiPassword','bankDetails','upiId','upiPayee','arrivalInstructions',
+  'signature','upiQr'];   // the last two: images, on the phone only
 function exportData(){
   const D=JSON.parse(JSON.stringify(state.data||{}));
   (D.bookings||[]).forEach(b=>{delete b.idProofImage;});
-  (D.properties||[]).forEach(p=>{delete p.signature;delete p.upiQr;});   // images: on the phone, not in a data export
+  (D.properties||[]).forEach(p=>{EXPORT_LEFT_OUT.forEach(k=>{delete p[k];});});
   return D;
 }
 function csvOf(rows){
@@ -2338,7 +2343,7 @@ function renderExportModal(){
   return modal('Export everything',()=>{
     const w=div({'data-export':'1',style:{display:'flex',flexDirection:'column',gap:10}});
     w.appendChild(div({style:{fontSize:13.5,lineHeight:1.55}},
-      'All of this account’s data — properties, bookings with guest details, expenses, staff, loans — as one JSON file and a spreadsheet (CSV) for each. Identity photos are not included; they never leave this phone.'));
+      'All of this account’s data — properties, bookings with guest details, expenses, staff, loans — as one JSON file and a spreadsheet (CSV) for each. Left out: identity photos (they never leave this phone), and each property’s Wi-Fi, bank and UPI details, arrival instructions and signature, which stay safely with the property.'));
     w.appendChild(div({style:{fontSize:12.5,lineHeight:1.5,color:'var(--warn)'}},
       'The files are readable by anyone who has them. Keep them somewhere private, and delete them when you no longer need them.'));
     const pin=h('input',{type:'password',inputmode:'numeric',autocomplete:'off',placeholder:'Your PIN','data-export-pin':'1',maxLength:8});
